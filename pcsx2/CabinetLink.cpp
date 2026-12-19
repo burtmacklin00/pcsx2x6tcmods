@@ -1,0 +1,794 @@
+// SPDX-FileCopyrightText: 2026 TimeCrisis3-Native contributors, PCSX2x6 TC mods (NF)
+// SPDX-License-Identifier: GPL-3.0+
+//
+// Time Crisis 3 two-cabinet link (see CabinetLink.h).
+//
+// The game's own ILSOCK module keeps doing all of its work (sockets, receive
+// queues, worker threads, RPC replies). Only the points where it would talk to
+// the i.LINK (FireWire) hardware are replaced:
+//   ilsocket Connect/Send/SendTo  -> send the packet to the other emulator
+//   thevent WaitEventFlag in the  -> pull packets from the other emulator into
+//   ILSOCK receive loop              the game's own queue, else DelayThread(500us)
+//   ilink EUI64/NodeId/NodeCount  -> give each cabinet its own identity
+//
+// Settings (environment variables, read once at start):
+//   TC_LINK_ROLE  left | right   (required, turns the link on)
+//   TC_LINK_PORT  UDP port of the left copy, right uses PORT+1 (default 47320)
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
+#include "CabinetLink.h"
+
+#include "IopMem.h"
+#include "R3000A.h"
+
+#include "common/Console.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+using link_socket_t = SOCKET;
+static constexpr link_socket_t LINK_BAD_SOCKET = INVALID_SOCKET;
+#define link_close_socket closesocket
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+using link_socket_t = int;
+static constexpr link_socket_t LINK_BAD_SOCKET = -1;
+#define link_close_socket close
+#endif
+
+namespace
+{
+	// ------------------------------------------------------------------
+	// Packet format (identical to the original ILSOCK 20 byte header).
+	// ------------------------------------------------------------------
+	using Identity = std::array<u8, 8>;
+	using Port = std::array<u8, 2>; // network order bytes, as the guest keeps them
+
+	struct Address
+	{
+		Port port{};
+		Identity identity{};
+	};
+
+	struct Packet
+	{
+		Address destination;
+		Address source;
+		std::vector<u8> payload;
+	};
+
+	constexpr size_t HEADER_SIZE = 20;
+	constexpr size_t MAX_PAYLOAD = 492;
+
+	// Small "I'm here" message so each copy knows the other one is running.
+	constexpr std::array<u8, 8> HELLO = {'T', 'C', 'L', 'N', 'K', 'H', 'I', '1'};
+
+	std::optional<Address> decode_address(const u8* bytes)
+	{
+		if (bytes[1] != 0x3c)
+			return std::nullopt;
+		Address result;
+		std::copy_n(bytes + 2, 2, result.port.begin());
+		std::copy_n(bytes + 4, 8, result.identity.begin());
+		return result;
+	}
+
+	std::vector<u8> encode_packet(const Packet& p)
+	{
+		std::vector<u8> bytes(HEADER_SIZE + p.payload.size());
+		std::copy(p.destination.identity.begin(), p.destination.identity.end(), bytes.begin());
+		std::copy(p.destination.port.begin(), p.destination.port.end(), bytes.begin() + 8);
+		std::copy(p.source.port.begin(), p.source.port.end(), bytes.begin() + 10);
+		std::copy(p.source.identity.begin(), p.source.identity.end(), bytes.begin() + 12);
+		std::copy(p.payload.begin(), p.payload.end(), bytes.begin() + 20);
+		return bytes;
+	}
+
+	std::optional<Packet> decode_packet(const u8* bytes, size_t size)
+	{
+		if (size < HEADER_SIZE || size - HEADER_SIZE > MAX_PAYLOAD)
+			return std::nullopt;
+		Packet p;
+		std::copy_n(bytes, 8, p.destination.identity.begin());
+		std::copy_n(bytes + 8, 2, p.destination.port.begin());
+		std::copy_n(bytes + 10, 2, p.source.port.begin());
+		std::copy_n(bytes + 12, 8, p.source.identity.begin());
+		p.payload.assign(bytes + 20, bytes + size);
+		return p;
+	}
+
+	// ------------------------------------------------------------------
+	// IOP RAM access with bounds checks (no exceptions in this build).
+	// ------------------------------------------------------------------
+	struct GuestRam
+	{
+		u8* mem;
+		u32 size;
+
+		bool valid(u32 address, size_t bytes) const
+		{
+			const u32 segment = address & 0xe0000000U;
+			if (segment != 0 && segment != 0x80000000U && segment != 0xa0000000U)
+				return false;
+			const u32 p = address & 0x1fffffffU;
+			return p <= size && bytes <= size - p;
+		}
+		u8* ptr(u32 address) const { return mem + (address & 0x1fffffffU); }
+		u32 read32(u32 address) const
+		{
+			if (!valid(address, 4))
+				return 0;
+			const u8* p = ptr(address);
+			return u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24;
+		}
+		void write(u32 address, const u8* bytes, size_t n)
+		{
+			if (valid(address, n))
+				std::memcpy(ptr(address), bytes, n);
+		}
+		void write32(u32 address, u32 v)
+		{
+			const u8 b[4] = {u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24)};
+			write(address, b, 4);
+		}
+	};
+
+	GuestRam memory() { return GuestRam{iopMem->Main, Ps2MemSize::ExposedIopRam}; }
+
+	// ------------------------------------------------------------------
+	// Known ILSOCK 2.2 builds (addresses relative to the module).
+	// ------------------------------------------------------------------
+	struct ModuleProfile
+	{
+		const char* name;
+		u32 extent, open_export, recv_export, receive_entry, wait_return, globals_delta;
+	};
+	constexpr ModuleProfile TC3_PROFILE{"TC3 TST3", 0x2930, 0x1448, 0x238c, 0x214c, 0x21a4, 0};
+	constexpr ModuleProfile RIDGE_PROFILE{"Ridge Racer V RRV3/A", 0x29d0, 0x1410, 0x2428, 0x21e8, 0x2240, 0xa0};
+	constexpr std::array<ModuleProfile, 2> PROFILES{TC3_PROFILE, RIDGE_PROFILE};
+
+	bool is_original_module(const GuestRam& ram, u32 base, bool registration, const ModuleProfile& pr)
+	{
+		if (!base || !ram.valid(base, pr.extent))
+			return false;
+		const u32 wait = pr.wait_return;
+		return (!registration || ram.read32(base) == 0x41c00000) && (ram.read32(base + 8) & 0xffff) == 0x202 &&
+			   ram.read32(base + 20 + 8 * 4) == base + pr.open_export &&
+			   ram.read32(base + 20 + 14 * 4) == base + pr.recv_export &&
+			   ram.read32(base + pr.receive_entry) == 0x27bdffc8 &&
+			   ram.read32(base + wait - 0x10) == 0x8e440050 &&
+			   ram.read32(base + wait - 0xc) == 0x24060011 &&
+			   ram.read32(base + wait - 4) == 0x27a70010 &&
+			   ram.read32(base + wait) == 0x0440002c;
+	}
+
+	// ------------------------------------------------------------------
+	// Put a received packet into the game's own ILSOCK receive queue.
+	// ------------------------------------------------------------------
+	enum class Outcome
+	{
+		Queued,
+		ForeignDestination,
+		NoSocket,
+		Full,
+		NoBuffers,
+		InvalidState
+	};
+
+	u32 id_word(const Identity& id, unsigned i)
+	{
+		return u32(id[i]) | u32(id[i + 1]) << 8 | u32(id[i + 2]) << 16 | u32(id[i + 3]) << 24;
+	}
+
+	Outcome inject(GuestRam& ram, u32 base, const ModuleProfile& pr, const Packet& packet)
+	{
+		const u32 g = pr.globals_delta;
+		if (!ram.valid(base, pr.extent))
+			return Outcome::InvalidState;
+		const u32 nsockets = ram.read32(base + 0x28e0 + g), array = ram.read32(base + 0x2904 + g);
+		const u32 maximum = ram.read32(base + 0x28e4 + g);
+		if (nsockets == 0 || nsockets > 64 || !array || !ram.valid(array, nsockets * 4) || maximum > MAX_PAYLOAD)
+			return Outcome::InvalidState;
+		if (packet.payload.size() > MAX_PAYLOAD)
+			return Outcome::InvalidState;
+		const std::vector<u8> encoded = encode_packet(packet);
+
+		const u32 low = id_word(packet.destination.identity, 0), high = id_word(packet.destination.identity, 4);
+		// The original callback ORs the individual GUID word matches.
+		if (low != ram.read32(base + 0x2918 + g) && high != ram.read32(base + 0x291c + g) &&
+			low != 0xffffffffU && high != 0xffffffffU)
+			return Outcome::ForeignDestination;
+
+		const u32 dst = u32(packet.destination.port[0]) | u32(packet.destination.port[1]) << 8;
+		const u32 src = u32(packet.source.port[0]) | u32(packet.source.port[1]) << 8;
+		u32 socket = 0;
+		for (u32 i = 0; i < nsockets; ++i)
+		{
+			const u32 candidate = ram.read32(array + 4 * i);
+			if (!candidate)
+				continue;
+			if (!ram.valid(candidate, 0x54))
+				return Outcome::InvalidState;
+			const u32 remote = ram.read32(candidate + 4);
+			if (ram.read32(candidate + 8) == dst && (s32(remote) < 0 || remote == src))
+			{
+				socket = candidate;
+				break;
+			}
+		}
+		if (!socket)
+			return Outcome::NoSocket;
+
+		const u32 write = ram.read32(socket + 0x44), read = ram.read32(socket + 0x48), capacity = ram.read32(socket + 0x4c);
+		if (capacity != 8 || write >= capacity || read >= capacity)
+			return Outcome::InvalidState;
+		const u32 used = (write + capacity - read) % capacity;
+		if (used + 1 >= capacity)
+			return Outcome::Full;
+		const u32 node = ram.read32(base + 0x2920 + g);
+		if (!node)
+			return Outcome::NoBuffers;
+		if (!ram.valid(node, 0x24))
+			return Outcome::InvalidState;
+		const u32 next = ram.read32(node), payload = ram.read32(node + 0x20);
+		const u32 length = static_cast<u32>(std::min<size_t>(packet.payload.size(), maximum));
+		if ((next && !ram.valid(next, 8)) || !payload || !ram.valid(payload, length))
+			return Outcome::InvalidState;
+		const u32 event = ram.read32(socket + 0x50);
+		if (used == 0 && s32(event) <= 0)
+			return Outcome::InvalidState;
+
+		// Everything checked; now change guest RAM.
+		ram.write32(base + 0x2920 + g, next);
+		if (next)
+			ram.write32(next + 4, 0);
+		ram.write32(node + 8, length);
+		ram.write(node + 0xc, encoded.data(), HEADER_SIZE);
+		if (length)
+			ram.write(payload, packet.payload.data(), length);
+		ram.write32(socket + 0x24 + 4 * write, node);
+		ram.write32(socket + 0x44, (write + 1) % capacity);
+		return Outcome::Queued;
+	}
+
+	// ------------------------------------------------------------------
+	// Localhost UDP transport with a receive thread.
+	// ------------------------------------------------------------------
+	class Transport
+	{
+	public:
+		bool open(u16 local_port, u16 peer_port)
+		{
+#ifdef _WIN32
+			WSADATA wsa;
+			if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+				return false;
+#endif
+			m_socket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			if (m_socket == LINK_BAD_SOCKET)
+				return false;
+
+			sockaddr_in local{};
+			local.sin_family = AF_INET;
+			local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			local.sin_port = htons(local_port);
+			if (::bind(m_socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0)
+			{
+				link_close_socket(m_socket);
+				m_socket = LINK_BAD_SOCKET;
+				return false;
+			}
+
+			// Wake up regularly so the thread can send its "hello".
+#ifdef _WIN32
+			DWORD timeout = 100;
+			setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+			timeval timeout{0, 100000};
+			setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
+			m_peer = {};
+			m_peer.sin_family = AF_INET;
+			m_peer.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			m_peer.sin_port = htons(peer_port);
+
+			m_thread = std::thread([this]() { thread_main(); });
+			m_thread.detach(); // lives as long as the emulator process
+			return true;
+		}
+
+		bool send(const Packet& packet)
+		{
+			const std::vector<u8> bytes = encode_packet(packet);
+			return send_raw(bytes.data(), bytes.size());
+		}
+
+		std::optional<Packet> pop()
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (m_queue.empty())
+				return std::nullopt;
+			Packet p = std::move(m_queue.front());
+			m_queue.pop_front();
+			return p;
+		}
+
+		// True if the other copy said hello in the last 3 seconds.
+		bool peer_alive() const
+		{
+			const s64 last = m_last_hello.load(std::memory_order_acquire);
+			return last != 0 && (now_ms() - last) < 3000;
+		}
+
+	private:
+		static s64 now_ms()
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch())
+				.count();
+		}
+
+		bool send_raw(const u8* data, size_t size)
+		{
+			const auto sent = ::sendto(m_socket, reinterpret_cast<const char*>(data), static_cast<int>(size), 0,
+				reinterpret_cast<const sockaddr*>(&m_peer), sizeof(m_peer));
+			return sent == static_cast<decltype(sent)>(size);
+		}
+
+		void thread_main()
+		{
+			std::array<u8, HEADER_SIZE + MAX_PAYLOAD + 64> buffer;
+			s64 last_send = 0;
+			bool announced = false;
+			for (;;)
+			{
+				const s64 t = now_ms();
+				if (t - last_send >= 250)
+				{
+					send_raw(HELLO.data(), HELLO.size());
+					last_send = t;
+				}
+
+				sockaddr_in from{};
+#ifdef _WIN32
+				int from_len = sizeof(from);
+#else
+				socklen_t from_len = sizeof(from);
+#endif
+				const auto got = ::recvfrom(m_socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()),
+					0, reinterpret_cast<sockaddr*>(&from), &from_len);
+				if (got <= 0)
+				{
+#ifdef _WIN32
+					// Windows reports ICMP "port unreachable" from an earlier send
+					// (other copy not started yet) as WSAECONNRESET; ignore it.
+					if (WSAGetLastError() != WSAECONNRESET && WSAGetLastError() != WSAETIMEDOUT)
+						std::this_thread::sleep_for(std::chrono::milliseconds(10));
+#endif
+					continue;
+				}
+				if (from.sin_port != m_peer.sin_port || from.sin_addr.s_addr != m_peer.sin_addr.s_addr)
+					continue;
+
+				const size_t size = static_cast<size_t>(got);
+				if (size == HELLO.size() && std::memcmp(buffer.data(), HELLO.data(), HELLO.size()) == 0)
+				{
+					m_last_hello.store(t, std::memory_order_release);
+					if (!announced)
+					{
+						Console.WriteLn(Color_StrongGreen, "[TC Link] Other emulator copy found.");
+						announced = true;
+					}
+					continue;
+				}
+
+				std::optional<Packet> packet = decode_packet(buffer.data(), size);
+				if (!packet)
+					continue;
+				m_last_hello.store(t, std::memory_order_release);
+				std::lock_guard<std::mutex> lock(m_mutex);
+				if (m_queue.size() < 256)
+					m_queue.push_back(std::move(*packet));
+			}
+		}
+
+		link_socket_t m_socket = LINK_BAD_SOCKET;
+		sockaddr_in m_peer{};
+		std::thread m_thread;
+		std::mutex m_mutex;
+		std::deque<Packet> m_queue;
+		std::atomic<s64> m_last_hello{0};
+	};
+
+	// ------------------------------------------------------------------
+	// Link state.
+	// ------------------------------------------------------------------
+	struct State
+	{
+		Transport transport;
+		const ModuleProfile* profile = nullptr;
+		u32 module = 0, delay = 0, thbase = 0;
+		unsigned role = 0;
+		u64 sent = 0, received = 0;
+		Identity local{}, peer{};
+		std::optional<Packet> pending; // received but the game's queue was full
+	};
+	State* s_state = nullptr;
+
+	bool enabled()
+	{
+		static const bool value = []() {
+			const char* role = std::getenv("TC_LINK_ROLE");
+			if (!role || !*role)
+				return false;
+			unsigned r = 0;
+			if (std::strcmp(role, "left") == 0 || std::strcmp(role, "LEFT") == 0 || std::strcmp(role, "1") == 0)
+				r = 1;
+			else if (std::strcmp(role, "right") == 0 || std::strcmp(role, "RIGHT") == 0 || std::strcmp(role, "2") == 0)
+				r = 2;
+			else
+			{
+				Console.Error("[TC Link] TC_LINK_ROLE must be left or right; link is off.");
+				return false;
+			}
+			int base_port = 47320;
+			if (const char* port = std::getenv("TC_LINK_PORT"); port && *port)
+				base_port = std::atoi(port);
+			if (base_port < 1024 || base_port > 65000)
+				base_port = 47320;
+
+			static State state;
+			state.role = r;
+			state.local = {0x08, 0x00, 0x46, 0x32, 0x54, 0x43, 0x33, static_cast<u8>(r)};
+			state.peer = state.local;
+			state.peer[7] = static_cast<u8>(3 - r);
+			const u16 local_port = static_cast<u16>(base_port + (r - 1));
+			const u16 peer_port = static_cast<u16>(base_port + (2 - r));
+			if (!state.transport.open(local_port, peer_port))
+			{
+				Console.Error("[TC Link] Could not open UDP port %u (is another %s copy already running?). Link is off.",
+					local_port, r == 1 ? "left" : "right");
+				return false;
+			}
+			s_state = &state;
+			Console.WriteLn(Color_StrongGreen, "[TC Link] %s cabinet, UDP %u -> %u. Waiting for the game's link module.",
+				r == 1 ? "Left" : "Right", local_port, peer_port);
+			return true;
+		}();
+		return value;
+	}
+
+	int finish(s32 result)
+	{
+		psxRegs.GPR.n.v0 = static_cast<u32>(result);
+		psxRegs.pc = psxRegs.GPR.n.ra;
+		return 1;
+	}
+
+	bool module_ok(const GuestRam& ram)
+	{
+		return s_state->profile && is_original_module(ram, s_state->module, false, *s_state->profile);
+	}
+
+	std::optional<u32> socket_address(const GuestRam& ram, u32 id)
+	{
+		const u32 base = s_state->module;
+		if (!module_ok(ram))
+			return std::nullopt;
+		const u32 g = s_state->profile->globals_delta;
+		const u32 count = ram.read32(base + 0x28e0 + g), array = ram.read32(base + 0x2904 + g);
+		if (!array || count > 64 || id >= count || !ram.valid(array, count * 4))
+			return std::nullopt;
+		const u32 socket = ram.read32(array + id * 4);
+		if (!socket || !ram.valid(socket, 0x54))
+			return std::nullopt;
+		return socket;
+	}
+
+	void poll_packets(GuestRam& ram)
+	{
+		for (unsigned i = 0; i < 64; ++i)
+		{
+			std::optional<Packet> packet = std::move(s_state->pending);
+			s_state->pending.reset();
+			if (!packet)
+				packet = s_state->transport.pop();
+			if (!packet)
+				break;
+			const Outcome outcome = inject(ram, s_state->module, *s_state->profile, *packet);
+			if (outcome == Outcome::Queued)
+			{
+				++s_state->received;
+				if (s_state->received <= 8 || s_state->received % 3600 == 0)
+					Console.WriteLn("[TC Link] RX #%llu (%zu bytes)", static_cast<unsigned long long>(s_state->received),
+						packet->payload.size());
+			}
+			else if (outcome == Outcome::Full || outcome == Outcome::NoBuffers)
+			{
+				// Keep it for the next time the game checks its queue.
+				s_state->pending = std::move(packet);
+				break;
+			}
+			else
+			{
+				static unsigned dropped = 0;
+				if (++dropped <= 16)
+					Console.Warning("[TC Link] Packet not queued (reason %u).", static_cast<unsigned>(outcome));
+			}
+		}
+	}
+
+	// thevent WaitEventFlag, only when called from the ILSOCK receive loop.
+	int wait_event()
+	{
+		GuestRam ram = memory();
+		const auto& r = psxRegs.GPR.n;
+		if (!module_ok(ram) || !s_state->delay || r.ra != s_state->module + s_state->profile->wait_return ||
+			r.a1 != 1 || r.a2 != 0x11 || !ram.valid(r.s2, 0x54) || ram.read32(r.s2 + 0x50) != r.a0)
+			return 0;
+		const u32 g = s_state->profile->globals_delta;
+		const u32 count = ram.read32(s_state->module + 0x28e0 + g), array = ram.read32(s_state->module + 0x2904 + g);
+		bool ours = false;
+		if (count <= 64 && array && ram.valid(array, count * 4))
+			for (u32 i = 0; i < count; ++i)
+				ours |= ram.read32(array + 4 * i) == r.s2;
+		if (!ours)
+			return 0;
+		poll_packets(ram);
+		if (ram.read32(r.s2 + 0x44) != ram.read32(r.s2 + 0x48))
+			return finish(0);
+		// Nothing yet: run the game's own DelayThread(500us). It returns 0 to the
+		// original loop, which checks its queue again.
+		psxRegs.GPR.n.a0 = 500;
+		psxRegs.pc = s_state->delay;
+		return 1;
+	}
+
+	int trace_bind()
+	{
+		static bool once = false;
+		if (!once)
+		{
+			once = true;
+			Console.WriteLn(Color_StrongGreen, "[TC Link] Game opened its link sockets.");
+		}
+		return 0;
+	}
+
+	int connect_socket()
+	{
+		GuestRam ram = memory();
+		auto& r = psxRegs.GPR.n;
+		const std::optional<u32> socket = socket_address(ram, r.a0);
+		if (!socket)
+			return finish(-2004);
+		if (!r.a1 || r.a2 < 12 || !ram.valid(r.a1, 12))
+			return finish(-2006);
+		const u8* p = ram.ptr(r.a1);
+		if (p[1] != 0x3c && p[1] != 0)
+			return finish(-2006);
+		if (p[1] == 0)
+		{
+			ram.write32(*socket + 4, 0xffffffff);
+			ram.write32(*socket + 12, 0);
+			ram.write32(*socket + 16, 0);
+			ram.write32(*socket, ram.read32(*socket) & ~2U);
+			return finish(0);
+		}
+		std::optional<Address> remote = decode_address(p);
+		const Identity all_zero{}, broadcast{255, 255, 255, 255, 255, 255, 255, 255};
+		if (remote->identity == all_zero)
+			remote->identity = s_state->local;
+		if (remote->identity != broadcast && remote->identity != s_state->local && remote->identity != s_state->peer)
+			return finish(-1021);
+		ram.write32(*socket + 4, u32(remote->port[0]) | u32(remote->port[1]) << 8);
+		ram.write32(*socket + 12, id_word(remote->identity, 0));
+		ram.write32(*socket + 16, id_word(remote->identity, 4));
+		ram.write32(*socket, ram.read32(*socket) | 2U);
+		Console.WriteLn("[TC Link] Game socket %u connected.", r.a0);
+		return finish(0);
+	}
+
+	int send_common(bool to)
+	{
+		GuestRam ram = memory();
+		auto& r = psxRegs.GPR.n;
+		const std::optional<u32> socket = socket_address(ram, r.a0);
+		if (!socket)
+			return finish(-2004);
+		const u32 g = s_state->profile->globals_delta;
+		const u32 maximum = ram.read32(s_state->module + 0x28e4 + g);
+		if (r.a2 > maximum || r.a2 > MAX_PAYLOAD || !ram.valid(r.a1, r.a2))
+			return finish(-2007);
+
+		Packet packet;
+		if (to)
+		{
+			if (!ram.valid(r.sp + 16, 8))
+				return finish(-2006);
+			const u32 address = ram.read32(r.sp + 16), length = ram.read32(r.sp + 20);
+			if (!address || length < 12 || !ram.valid(address, 12))
+				return finish(-2006);
+			std::optional<Address> decoded = decode_address(ram.ptr(address));
+			if (!decoded)
+				return finish(-2006);
+			packet.destination = *decoded;
+		}
+		else
+		{
+			const u32 remote = ram.read32(*socket + 4);
+			if (s32(remote) < 0)
+				return finish(-2005);
+			packet.destination.port = {static_cast<u8>(remote), static_cast<u8>(remote >> 8)};
+			const u32 guid0 = ram.read32(*socket + 12), guid1 = ram.read32(*socket + 16);
+			for (unsigned i = 0; i < 4; ++i)
+			{
+				packet.destination.identity[i] = static_cast<u8>(guid0 >> (8 * i));
+				packet.destination.identity[i + 4] = static_cast<u8>(guid1 >> (8 * i));
+			}
+		}
+		const Identity broadcast{255, 255, 255, 255, 255, 255, 255, 255};
+		if (packet.destination.identity != s_state->local && packet.destination.identity != s_state->peer &&
+			packet.destination.identity != broadcast)
+			return finish(-1021);
+
+		u32 local = ram.read32(*socket + 8);
+		if (s32(local) < 0)
+		{
+			// Same ephemeral port choice as the original module.
+			for (unsigned attempt = 0; attempt < 0x4000; ++attempt)
+			{
+				const u32 counter = ram.read32(s_state->module + 0x2900 + g);
+				const u32 port = 0xc000U + (counter & 0x3fffU);
+				ram.write32(s_state->module + 0x2900 + g, counter + 1);
+				local = ((port & 255) << 8) | (port >> 8);
+				bool taken = false;
+				const u32 count = ram.read32(s_state->module + 0x28e0 + g), array = ram.read32(s_state->module + 0x2904 + g);
+				for (u32 i = 0; i < count && i < 64; ++i)
+				{
+					const u32 s = ram.read32(array + 4 * i);
+					if (s && ram.valid(s, 12) && ram.read32(s + 8) == local)
+						taken = true;
+				}
+				if (!taken)
+					break;
+			}
+			ram.write32(*socket + 8, local);
+		}
+		packet.source.port = {static_cast<u8>(local), static_cast<u8>(local >> 8)};
+		packet.source.identity = s_state->local;
+		const u8* source = ram.ptr(r.a1);
+		packet.payload.assign(source, source + r.a2);
+
+		if (packet.destination.identity == s_state->local)
+		{
+			const Outcome outcome = inject(ram, s_state->module, *s_state->profile, packet);
+			return finish(outcome == Outcome::Queued ? static_cast<s32>(r.a2) : 0);
+		}
+		if (!s_state->transport.send(packet))
+			return finish(0); // try again later, like a busy bus
+
+		++s_state->sent;
+		if (s_state->sent <= 8 || s_state->sent % 3600 == 0)
+			Console.WriteLn("[TC Link] TX #%llu (%u bytes)", static_cast<unsigned long long>(s_state->sent), r.a2);
+		return finish(static_cast<s32>(r.a2));
+	}
+
+	int send_socket() { return send_common(false); }
+	int send_to_socket() { return send_common(true); }
+
+	int eui64()
+	{
+		GuestRam ram = memory();
+		const u32 target = psxRegs.GPR.n.a0;
+		if (!target || !ram.valid(target, 8))
+			return finish(-1006);
+		// The original swaps each EUI64 word after reading it; undo that so the
+		// identity it keeps is exactly ours.
+		std::array<u8, 8> raw{};
+		for (unsigned i = 0; i < 8; ++i)
+			raw[i] = s_state->local[(i & ~3U) + (3 - (i & 3U))];
+		ram.write(target, raw.data(), raw.size());
+		return finish(0);
+	}
+
+	int node_id() { return finish(static_cast<s32>(0xffc0 | s_state->role)); }
+	int node_count() { return finish(s_state->transport.peer_alive() ? 2 : 1); }
+} // namespace
+
+CabinetLinkHLE CabinetLink_ImportHLE(const std::string& library, u16 index)
+{
+	if (!enabled())
+		return nullptr;
+	if (library == "thevent" && index == 10)
+		return wait_event;
+	if (library == "ilink")
+	{
+		if (index == 27)
+			return eui64;
+		if (index == 28)
+			return node_id;
+		if (index == 29)
+			return node_count;
+	}
+	if (library == "ilsocket")
+	{
+		if (index == 10)
+			return trace_bind;
+		if (index == 11)
+			return connect_socket;
+		if (index == 12)
+			return send_socket;
+		if (index == 13)
+			return send_to_socket;
+	}
+	return nullptr;
+}
+
+void CabinetLink_RegisterExports(u32 table)
+{
+	if (!enabled())
+		return;
+	GuestRam ram = memory();
+	if (!ram.valid(table, 20))
+		return;
+	const std::string name = iopMemReadString(table + 12, 8);
+	if (name == "thbase" && ram.valid(table, 20 + 34 * 4))
+	{
+		const u32 target = ram.read32(table + 20 + 33 * 4); // DelayThread
+		if (target && ram.valid(target, 8))
+		{
+			s_state->delay = target;
+			s_state->thbase = table;
+		}
+	}
+	if (name == "ilsocket")
+	{
+		for (const ModuleProfile& profile : PROFILES)
+		{
+			if (is_original_module(ram, table, true, profile))
+			{
+				s_state->module = table;
+				s_state->profile = &profile;
+				Console.WriteLn(Color_StrongGreen, "[TC Link] Game link module found (%s).", profile.name);
+				return;
+			}
+		}
+		Console.Error("[TC Link] This game's ILSOCK link module is not a known version; link not attached.");
+	}
+}
+
+void CabinetLink_ReleaseExports(u32 table)
+{
+	if (!s_state)
+		return;
+	if (table == s_state->module)
+	{
+		s_state->module = 0;
+		s_state->profile = nullptr;
+	}
+	if (table == s_state->thbase)
+	{
+		s_state->thbase = 0;
+		s_state->delay = 0;
+	}
+}

@@ -62,6 +62,7 @@ set(pcsx2Sources
 	Dmac.cpp
 	GameDatabase.cpp
 	Elfheader.cpp
+	CabinetLink.cpp
 	FW.cpp
 	FiFo.cpp
 	FPU.cpp
@@ -150,6 +151,7 @@ set(pcsx2Headers
 	Dmac.h
 	GameDatabase.h
 	Elfheader.h
+	CabinetLink.h
 	FW.h
 	GameList.h
 	Gif.h

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 TimeCrisis3-Native contributors, PCSX2x6 TC mods (NF)
+// SPDX-License-Identifier: GPL-3.0+
+//
+// Time Crisis 3 two-cabinet link for two emulator copies on one PC.
+// Ported from the TimeCrisis3-Native "cabinet" bridge (GPL-3.0-or-later)
+// and changed to use a localhost UDP socket so it works on Windows.
+//
+// It is completely off unless the environment variable TC_LINK_ROLE is set
+// to "left" or "right" when the emulator starts, so every other game and the
+// normal single-player setup behave exactly as before.
+
+#pragma once
+
+#include "common/Pcsx2Types.h"
+
+#include <string>
+
+using CabinetLinkHLE = int (*)();
+
+// Returns a replacement for an IOP import when the link is on, else nullptr.
+CabinetLinkHLE CabinetLink_ImportHLE(const std::string& library, u16 index);
+void CabinetLink_RegisterExports(u32 table);
+void CabinetLink_ReleaseExports(u32 table);

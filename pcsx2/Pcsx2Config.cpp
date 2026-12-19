@@ -18,6 +18,8 @@
 #include "USB/USB.h"
 
 #include "fmt/format.h"
+
+#include <cstdlib>
 #ifdef _WIN32
 #include "common/RedtapeWindows.h"
 #include <KnownFolders.h>
@@ -2301,6 +2303,12 @@ bool EmuFolders::SetDataDirectory(Error* error)
 
 	// Inis is always below the data root
 	Settings = Path::Combine(DataRoot, "inis");
+
+	// TC mods (NF): a second copy of the emulator can use its own settings
+	// folder, e.g. PCSX2_INI_DIR=inis-right, so two copies can run from one
+	// folder side by side. A relative path is below the data root.
+	if (const char* ini_dir = std::getenv("PCSX2_INI_DIR"); ini_dir && *ini_dir)
+		Settings = Path::IsAbsolute(ini_dir) ? std::string(ini_dir) : Path::Combine(DataRoot, ini_dir);
 
 	// Make sure it exists
 	Console.WriteLnFmt("DataRoot Directory: {}", DataRoot);

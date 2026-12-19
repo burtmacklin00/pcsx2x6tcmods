@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "DebugTools/SymbolGuardian.h"
 #include "IopBios.h"
+#include "CabinetLink.h"
 #include "IopMem.h"
 #include "R3000A.h"
 #include "R5900.h"
@@ -1210,6 +1211,7 @@ namespace R3000A
 
 		int RegisterLibraryEntries_HLE()
 		{
+			CabinetLink_RegisterExports(a0);
 			LoadFuncs(a0);
 
 			const std::string modname = iopMemReadString(a0 + 12);
@@ -1225,6 +1227,7 @@ namespace R3000A
 
 		int ReleaseLibraryEntries_HLE()
 		{
+			CabinetLink_ReleaseExports(a0);
 			ReleaseFuncs(a0);
 			return 0;
 		}
@@ -1418,6 +1421,9 @@ namespace R3000A
 
 	irxHLE irxImportHLE(const std::string& libname, u16 index)
 	{
+		// Time Crisis 3 two-cabinet link (off unless TC_LINK_ROLE is set).
+		if (auto link = CabinetLink_ImportHLE(libname, index))
+			return link;
 		// debugging output
 		// clang-format off
 		MODULE(loadcore)

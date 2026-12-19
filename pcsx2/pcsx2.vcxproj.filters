@@ -800,6 +800,9 @@
     <ClCompile Include="PINE.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="CabinetLink.cpp">
+      <Filter>System\Ps2\Iop\FW</Filter>
+    </ClCompile>
     <ClCompile Include="FW.cpp">
       <Filter>System\Ps2\Iop\FW</Filter>
     </ClCompile>
@@ -1786,6 +1789,9 @@
     </ClInclude>
     <ClInclude Include="PINE.h">
       <Filter>System\Include</Filter>
+    </ClInclude>
+    <ClInclude Include="CabinetLink.h">
+      <Filter>System\Ps2\Iop\FW</Filter>
     </ClInclude>
     <ClInclude Include="FW.h">
       <Filter>System\Ps2\Iop\FW</Filter>
