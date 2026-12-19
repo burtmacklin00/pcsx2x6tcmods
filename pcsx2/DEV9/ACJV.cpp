@@ -8,6 +8,9 @@
 #include "Input/InputManager.h"
 #include "ImGui/ImGuiManager.h"
 #include "GS/GS.h"
+#ifdef _WIN32
+#include "common/RedtapeWindows.h"
+#endif
 #include "common/SettingsInterface.h"
 #include <algorithm>
 #include <array>
@@ -709,6 +712,24 @@ static u32 s_gunPointerIndex[JVS_PLAYER_COUNT] = {};
 static float s_gunRelativeDX[JVS_PLAYER_COUNT] = {-1.0f, -1.0f};
 static float s_gunRelativeDY[JVS_PLAYER_COUNT] = {-1.0f, -1.0f};
 void ACJV::SetGunAimSource(u32 player, bool joystick) { if (player < JVS_PLAYER_COUNT) s_gunAimJoystick[player] = joystick; }
+// TC mods (NF): keyboard pedal keys, read straight from the keyboard each time the game
+// polls its switches, so they work even when this emulator window is not focused.
+static std::atomic<int> s_gunPedalVK[JVS_PLAYER_COUNT] = {};
+void ACJV::SetGunPedalKey(u32 player, int vk)
+{
+	if (player < JVS_PLAYER_COUNT)
+		s_gunPedalVK[player] = vk;
+}
+static u16 PedalKeyBits(u32 player, const GunMapping* gm)
+{
+#ifdef _WIN32
+	const int vk = s_gunPedalVK[player].load(std::memory_order_relaxed);
+	if (vk && gm && gm->pedal && gm->board != GunBoardModel::CameraVN && (GetAsyncKeyState(vk) & 0x8000))
+		return gm->pedal;
+#endif
+	return 0;
+}
+
 void ACJV::SetGunPointerIndex(u32 player, u32 index)
 {
 	if (player < JVS_PLAYER_COUNT && index < InputManager::MAX_POINTER_DEVICES)
@@ -1082,6 +1103,8 @@ void do_jvs_packet(const u8* input, u8* output) {
 			//(*output++) = (m_jvsSystemButtonState == 0x03) ? 0x80 : 0;  //Test
 
 			u16 p1btn = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
+			if (m_jvsMode == JVS_MODE::LIGHTGUN)
+				p1btn |= PedalKeyBits(0, m_gunMapping);
 			if (s_lightgun_link_2p)
 				p1btn |= m_gunMapping->link_2p; // test menu reads it as LINK AS : 2 (RIGHT)
 			if (s_shutter)
@@ -1095,7 +1118,8 @@ void do_jvs_packet(const u8* input, u8* output) {
 
 			if(playerCount == 2)
 			{
-				const u16 p2btn = m_jvsButtonState[1] | m_jvsMacroButtonState[1];
+				const u16 p2btn = m_jvsButtonState[1] | m_jvsMacroButtonState[1] |
+					((m_jvsMode == JVS_MODE::LIGHTGUN) ? PedalKeyBits(1, m_gunMapping) : 0);
 				(*output++) = static_cast<u8>(p2btn);      //Player 2
 				(*output++) = static_cast<u8>(p2btn >> 8); //Player 2
 				(*dstSize) += 2;

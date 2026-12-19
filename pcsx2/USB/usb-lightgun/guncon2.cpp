@@ -349,7 +349,6 @@ namespace usb_lightgun
 				if (p->ep->nr == 1)
 				{
 					const auto [pos_x, pos_y] = us->CalculatePosition();
-					us->PollPedalKey();
 
 					// Forward mouse position to JVS: on-screen = coords, off-screen = (0,0), update sensor bit
 					// TODO: use CalculatePosition() result instead of raw mouse, so Relative Aiming (joystick) works for S246
@@ -623,11 +622,7 @@ namespace usb_lightgun
 
 		// TC mods (NF): optional global keyboard pedal key.
 		s->pedal_vk = PedalKeyFromName(USB::GetConfigString(si, s->port, TypeName(), "PedalKey", ""));
-		if (!s->pedal_vk && s->pedal_key_down)
-		{
-			s->pedal_key_down = false;
-			s->ApplyPedal();
-		}
+		ACJV::SetGunPedalKey(s->port, s->pedal_vk); // read by the arcade JVS board each poll
 
 		// Pointer settings.
 		const std::string pointer_binding = USB::GetConfigString(si, s->port, TypeName(), "Pointer", "");
