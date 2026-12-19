@@ -18,7 +18,12 @@
 #include "common/Console.h"
 #include "common/StringUtil.h"
 
+#include <cctype>
 #include <tuple>
+
+#ifdef _WIN32
+#include "common/RedtapeWindows.h"
+#endif
 
 namespace usb_lightgun
 {
@@ -161,6 +166,14 @@ namespace usb_lightgun
 
 		bool auto_config_done = false;
 
+		// TC mods (NF): global keyboard pedal (works even when this window is not focused,
+		// so two side by side copies can each have their own pedal key). 0 = off.
+		int pedal_vk = 0;
+		bool pedal_key_down = false;
+		bool pedal_bind_down = false;
+		void ApplyPedal();
+		void PollPedalKey();
+
 		void AutoConfigure();
 
 		std::tuple<s16, s16> CalculatePosition();
@@ -260,6 +273,71 @@ namespace usb_lightgun
 		p->status = USB_RET_STALL;
 	}
 
+	// TC mods (NF): "C", "V", "Space", "LShift", "F1", "Numpad0", "0x20" ... -> Windows virtual key.
+	static int PedalKeyFromName(const std::string& name_in)
+	{
+#ifdef _WIN32
+		const std::string name(StringUtil::StripWhitespace(name_in));
+		if (name.empty())
+			return 0;
+		if (name.size() == 1)
+		{
+			const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+			if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+				return c;
+		}
+		if (StringUtil::StartsWithNoCase(name, "0x"))
+			return StringUtil::FromChars<int>(std::string_view(name).substr(2), 16).value_or(0);
+		static constexpr struct { const char* n; int vk; } names[] = {
+			{"Space", VK_SPACE}, {"Enter", VK_RETURN}, {"Return", VK_RETURN}, {"Tab", VK_TAB},
+			{"Shift", VK_SHIFT}, {"LShift", VK_LSHIFT}, {"RShift", VK_RSHIFT},
+			{"Ctrl", VK_CONTROL}, {"Control", VK_CONTROL}, {"LCtrl", VK_LCONTROL}, {"RCtrl", VK_RCONTROL},
+			{"Alt", VK_MENU}, {"LAlt", VK_LMENU}, {"RAlt", VK_RMENU},
+			{"Up", VK_UP}, {"Down", VK_DOWN}, {"Left", VK_LEFT}, {"Right", VK_RIGHT},
+			{"Backspace", VK_BACK}, {"Insert", VK_INSERT}, {"Delete", VK_DELETE},
+			{"Home", VK_HOME}, {"End", VK_END}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT},
+		};
+		for (const auto& e : names)
+			if (StringUtil::compareNoCase(name, e.n))
+				return e.vk;
+		if ((name[0] == 'F' || name[0] == 'f') && name.size() <= 3)
+		{
+			const int n = StringUtil::FromChars<int>(std::string_view(name).substr(1)).value_or(0);
+			if (n >= 1 && n <= 24)
+				return VK_F1 + n - 1;
+		}
+		if (StringUtil::StartsWithNoCase(name, "Numpad") && name.size() == 7 && name[6] >= '0' && name[6] <= '9')
+			return VK_NUMPAD0 + (name[6] - '0');
+		Console.Warning("GunCon2: unknown PedalKey '%s'", name.c_str());
+#endif
+		return 0;
+	}
+
+	void GunCon2State::ApplyPedal()
+	{
+		if (!ACJV::enabled)
+			return;
+		const bool pressed = pedal_bind_down || pedal_key_down;
+		if (ACJV::GetGunMapping().board == GunBoardModel::CameraVN)
+			ACJV::SetGunForceOffscreen(pressed);
+		else
+			ACJV::SetButtonState(port, ACJV::GetGunMapping().pedal, pressed);
+	}
+
+	void GunCon2State::PollPedalKey()
+	{
+#ifdef _WIN32
+		if (!pedal_vk)
+			return;
+		const bool down = (GetAsyncKeyState(pedal_vk) & 0x8000) != 0;
+		if (down != pedal_key_down)
+		{
+			pedal_key_down = down;
+			ApplyPedal();
+		}
+#endif
+	}
+
 	static void guncon2_handle_data(USBDevice* dev, USBPacket* p)
 	{
 		GunCon2State* const us = USB_CONTAINER_OF(dev, GunCon2State, dev);
@@ -271,6 +349,7 @@ namespace usb_lightgun
 				if (p->ep->nr == 1)
 				{
 					const auto [pos_x, pos_y] = us->CalculatePosition();
+					us->PollPedalKey();
 
 					// Forward mouse position to JVS: on-screen = coords, off-screen = (0,0), update sensor bit
 					// TODO: use CalculatePosition() result instead of raw mouse, so Relative Aiming (joystick) works for S246
@@ -542,6 +621,14 @@ namespace usb_lightgun
 			s->scale_y = USB::GetConfigFloat(si, s->port, TypeName(), "scale_y", DEFAULT_SCALE_Y) / 100.0f;
 		}
 
+		// TC mods (NF): optional global keyboard pedal key.
+		s->pedal_vk = PedalKeyFromName(USB::GetConfigString(si, s->port, TypeName(), "PedalKey", ""));
+		if (!s->pedal_vk && s->pedal_key_down)
+		{
+			s->pedal_key_down = false;
+			s->ApplyPedal();
+		}
+
 		// Pointer settings.
 		const std::string pointer_binding = USB::GetConfigString(si, s->port, TypeName(), "Pointer", "");
 		std::string cursor_path(USB::GetConfigString(si, s->port, TypeName(), "cursor_path"));
@@ -662,10 +749,8 @@ namespace usb_lightgun
 				// Foot pedal (cover/reload system: TC3, TC4, Cobra). Vampire Night has no pedal
 				// switch, so there the bind forces the camera-lost report = a manual reload.
 				case BID_A:
-					if (ACJV::GetGunMapping().board == GunBoardModel::CameraVN)
-						ACJV::SetGunForceOffscreen(pressed);
-					else
-						ACJV::SetButtonState(player, ACJV::GetGunMapping().pedal, pressed);
+					s->pedal_bind_down = pressed;
+					s->ApplyPedal();
 					break;
 				// Start: P1 uses p1_start, P2 uses p2_start if defined (Vampire Night 2P)
 				case BID_START:
