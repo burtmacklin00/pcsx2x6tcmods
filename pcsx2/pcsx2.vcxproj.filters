@@ -241,6 +241,9 @@
     <Filter Include="System\Ps2\USB\usb-hid">
       <UniqueIdentifier>{48a0208f-5734-4e6c-bb4d-3c16e0333a81}</UniqueIdentifier>
     </Filter>
+    <Filter Include="System\Ps2\USB\usb-an986">
+      <UniqueIdentifier>{f9ab035e-e36f-4d5b-a307-eddfefe70e88}</UniqueIdentifier>
+    </Filter>
     <Filter Include="System\Ps2\USB\usb-printer">
       <UniqueIdentifier>{001fa220-df32-4da7-ba7e-2a7eca5cdb78}</UniqueIdentifier>
     </Filter>
@@ -1213,6 +1216,9 @@
     </ClCompile>
     <ClCompile Include="USB\usb-eyetoy\cam-windows.cpp">
       <Filter>System\Ps2\USB\usb-eyetoy</Filter>
+    </ClCompile>
+    <ClCompile Include="USB\usb-an986\usb-an986.cpp">
+      <Filter>System\Ps2\USB\usb-an986</Filter>
     </ClCompile>
     <ClCompile Include="USB\usb-printer\usb-printer.cpp">
       <Filter>System\Ps2\USB\usb-printer</Filter>
@@ -2189,6 +2195,9 @@
     </ClInclude>
     <ClInclude Include="USB\usb-eyetoy\videodev.h">
       <Filter>System\Ps2\USB\usb-eyetoy</Filter>
+    </ClInclude>
+    <ClInclude Include="USB\usb-an986\usb-an986.h">
+      <Filter>System\Ps2\USB\usb-an986</Filter>
     </ClInclude>
     <ClInclude Include="USB\usb-printer\usb-printer.h">
       <Filter>System\Ps2\USB\usb-printer</Filter>
