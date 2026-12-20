@@ -49,13 +49,14 @@ static constexpr an_socket_t AN_BAD_SOCKET = -1;
 namespace usb_an986
 {
 	// ------------------------------------------------------------------
-	// Descriptors: VID 07A6 (ADMtek) PID 0986 (AN986 Pegasus)
+	// Descriptors: VID 0B9A PID 0500, the namco adapter TC4's an986.irx 1.80 accepts
+	// (its other entry is ADMtek 07A6:8513 PegasusIII)
 	// EP1 bulk IN (rx frames), EP2 bulk OUT (tx frames), EP3 interrupt IN (status)
 	// ------------------------------------------------------------------
 	static const uint8_t dev_descriptor[] = {
 		0x12, 0x01, 0x10, 0x01, // bLength, DEVICE, bcdUSB 1.10
 		0x00, 0x00, 0x00, 0x08, // class/sub/proto vendor-specific, ep0 max 8
-		0xA6, 0x07, 0x86, 0x09, // idVendor 0x07A6, idProduct 0x0986
+		0x9A, 0x0B, 0x00, 0x05, // idVendor 0x0B9A (namco), idProduct 0x0500 ("System246 UE PCB" in TC4's an986.irx)
 		0x01, 0x01, 0x01, 0x02, // bcdDevice 1.01, iManufacturer, iProduct
 		0x03, 0x01,             // iSerialNumber, bNumConfigurations
 	};
@@ -66,7 +67,7 @@ namespace usb_an986
 		0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00,             // EP2 OUT bulk 64
 		0x07, 0x05, 0x83, 0x03, 0x08, 0x00, 0x01,             // EP3 IN interrupt 8, 1ms
 	};
-	static const USBDescStrings strings = {"", "ADMtek", "USB To LAN Converter", "0001"};
+	static const USBDescStrings strings = {"", "namco", "System246 UE PCB", "0001"};
 
 	// Pegasus registers / requests
 	enum : u8
@@ -261,6 +262,8 @@ namespace usb_an986
 
 	static void write_reg(AN986State* s, u8 reg, u8 value)
 	{
+		if (reg == 0x01)
+			value &= ~0x08; // EthCtrl1 reset bit: the driver waits for it to clear
 		s->regs[reg] = value;
 		if (reg == REG_EPROM_CTRL)
 		{
@@ -303,6 +306,12 @@ namespace usb_an986
 			return;
 
 		const u8 reg = static_cast<u8>(index);
+		static int logged = 0;
+		if (logged < 24)
+		{
+			logged++;
+			Console.WriteLn("[TC4 Link] adapter request %04x reg %02x len %d", request, reg, length);
+		}
 		switch (request)
 		{
 			case VendorDeviceRequest | REQ_GET_REGS:
@@ -329,7 +338,7 @@ namespace usb_an986
 					for (int i = 0; i < n; i++)
 					{
 						const u8 r = static_cast<u8>(reg + i);
-						if (r == REG_EPROM_CTRL || r == REG_PHY_CTRL)
+						if (r == 0x01 || r == REG_EPROM_CTRL || r == REG_PHY_CTRL)
 							write_reg(s, r, data[i]);
 					}
 				}
@@ -375,7 +384,8 @@ namespace usb_an986
 
 		if (p->pid == USB_TOKEN_IN && ep == 1)
 		{
-			// RX: [frame][CRC32 x4][len lo][len hi|..][status][0]
+			// RX, as TC4's an986.irx parses it (PegasusII/III style):
+			// [LE16 total = frame + 8][frame, at least 60 bytes][CRC32 x4][status 0 = ok][0]
 			if (s->rx.empty())
 			{
 				std::vector<u8> frame;
@@ -384,20 +394,24 @@ namespace usb_an986
 					p->status = USB_RET_NAK;
 					return;
 				}
+				if (frame.size() < 60)
+					frame.resize(60, 0);
 				const u32 crc = crc32_eth(frame.data(), frame.size());
-				const size_t len = frame.size() + 4;
-				s->rx = std::move(frame);
+				const size_t total = frame.size() + 8;
+				s->rx.clear();
+				s->rx.reserve(total);
+				s->rx.push_back(static_cast<u8>(total));
+				s->rx.push_back(static_cast<u8>(total >> 8));
+				s->rx.insert(s->rx.end(), frame.begin(), frame.end());
 				s->rx.push_back(static_cast<u8>(crc));
 				s->rx.push_back(static_cast<u8>(crc >> 8));
 				s->rx.push_back(static_cast<u8>(crc >> 16));
 				s->rx.push_back(static_cast<u8>(crc >> 24));
-				s->rx.push_back(static_cast<u8>(len));
-				s->rx.push_back(static_cast<u8>((len >> 8) & 0x0F));
 				s->rx.push_back(0x00); // rx status: no errors
 				s->rx.push_back(0x00);
 				s->rx_pos = 0;
 				if (++s->rx_count <= 4 || s->rx_count % 3600 == 0)
-					Console.WriteLn("[TC4 Link] RX frame #%llu (%zu bytes)", static_cast<unsigned long long>(s->rx_count), len - 4);
+					Console.WriteLn("[TC4 Link] RX frame #%llu (%zu bytes)", static_cast<unsigned long long>(s->rx_count), frame.size());
 			}
 			const size_t want = usb_packet_size(p);
 			const size_t n = std::min(want, s->rx.size() - s->rx_pos);
