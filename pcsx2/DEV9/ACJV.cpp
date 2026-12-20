@@ -825,12 +825,20 @@ namespace
 		return true;
 	}
 
-	u16 AutoLinkBits(const GunMapping* gm)
+	// Applies the auto link start to the cabinet's button word: from launch until the automatic
+	// shots have finished, the player's own trigger and Start are ignored (so an early shot can't
+	// start a solo game), and the automatic trigger + Start pulses are added.
+	u16 AutoLinkApply(u16 buttons, const GunMapping* gm)
 	{
 		bool fire = false;
-		if (!gm || !AutoLinkActive(&fire) || !fire)
-			return 0;
-		return static_cast<u16>(gm->p1_trigger | (gm->p1_start ? gm->p1_start : JVS_BTN_START));
+		const bool active = AutoLinkActive(&fire);
+		if (!gm || !s_auto.on || s_auto.done)
+			return buttons;
+		const u16 bits = static_cast<u16>(gm->p1_trigger | (gm->p1_start ? gm->p1_start : JVS_BTN_START));
+		buttons &= static_cast<u16>(~bits);
+		if (active && fire)
+			buttons |= bits;
+		return buttons;
 	}
 } // namespace
 
@@ -1194,7 +1202,10 @@ void do_jvs_packet(const u8* input, u8* output) {
 
 			u16 p1btn = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
 			if (m_jvsMode == JVS_MODE::LIGHTGUN)
-				p1btn |= PedalKeyBits(0, m_gunMapping) | AutoLinkBits(m_gunMapping);
+			{
+				p1btn |= PedalKeyBits(0, m_gunMapping);
+				p1btn = AutoLinkApply(p1btn, m_gunMapping);
+			}
 			if (s_lightgun_link_2p)
 				p1btn |= m_gunMapping->link_2p; // test menu reads it as LINK AS : 2 (RIGHT)
 			if (s_shutter)
