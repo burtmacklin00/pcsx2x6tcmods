@@ -766,7 +766,7 @@ namespace
 {
 	struct AutoLink
 	{
-		bool init = false, on = false, done = false, pedal_only = false;
+		bool init = false, on = false, done = false, pedal_only = false, gate_only = false;
 		float x = 0.72f, y = 0.58f;
 		u32 delay = 120, duration = 600, ready = 5400;
 		u32 start_frame = 0;
@@ -783,6 +783,7 @@ namespace
 			a.init = true;
 			const char* e = std::getenv("TC_AUTO_LINK");
 			a.on = e && std::atoi(e) > 0;
+			a.gate_only = e && std::atoi(e) == 2; // 2 = only lock the guns until both cabinets are ready
 			if (const char* v = std::getenv("TC_AUTO_LINK_AIM"); v && *v)
 			{
 				float fx = 0, fy = 0;
@@ -808,6 +809,17 @@ namespace
 		if (!a.on || a.done)
 			return false;
 		const u32 now = g_FrameCount;
+		if (a.gate_only)
+		{
+			// No automatic presses: the player's trigger, Start and pedal stay locked until
+			// both cabinets have reached attract, so nobody can start before the link is ready.
+			if (CabinetLink_BothReady() || now >= a.ready)
+			{
+				a.done = true;
+				Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Both cabinets ready, guns unlocked.");
+			}
+			return false;
+		}
 		if (a.start_frame == 0)
 		{
 			const bool loaded = CabinetLink_BothReady();
