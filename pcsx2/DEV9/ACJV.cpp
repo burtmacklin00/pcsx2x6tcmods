@@ -769,6 +769,7 @@ namespace
 		float x = 0.72f, y = 0.58f;
 		u32 delay = 120, duration = 600, ready = 5400;
 		u32 start_frame = 0;
+		u32 phase = 0;
 	};
 	AutoLink s_auto;
 
@@ -820,8 +821,10 @@ namespace
 			Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Finished, controls are back with the player.");
 			return false;
 		}
+		// 40 frame cycle: pedal + Start press first (the games start on the pedal), then a trigger shot.
 		if (fire)
-			*fire = ((now - a.start_frame) % 30) < 6;
+			*fire = true;
+		a.phase = (now - a.start_frame) % 40;
 		return true;
 	}
 
@@ -834,10 +837,16 @@ namespace
 		const bool active = AutoLinkActive(&fire);
 		if (!gm || !s_auto.on || s_auto.done)
 			return buttons;
-		const u16 bits = static_cast<u16>(gm->p1_trigger | (gm->p1_start ? gm->p1_start : JVS_BTN_START));
-		buttons &= static_cast<u16>(~bits);
+		const u16 start_bits = static_cast<u16>(gm->pedal | (gm->p1_start ? gm->p1_start : JVS_BTN_START));
+		const u16 trigger_bits = gm->p1_trigger;
+		buttons &= static_cast<u16>(~(start_bits | trigger_bits)); // player's pedal, Start and trigger are locked
 		if (active && fire)
-			buttons |= bits;
+		{
+			if (s_auto.phase < 6)
+				buttons |= start_bits;
+			else if (s_auto.phase >= 20 && s_auto.phase < 26)
+				buttons |= trigger_bits;
+		}
 		return buttons;
 	}
 } // namespace
