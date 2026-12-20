@@ -820,3 +820,43 @@ bool CabinetLink_GameLoaded()
 #endif
 	return loaded;
 }
+
+bool CabinetLink_BothReady()
+{
+	static bool ready = false;
+	if (ready)
+		return true;
+#ifdef _WIN32
+	static const bool is_right = []() {
+		const char* role = std::getenv("TC_LINK_ROLE");
+		return role && (std::strcmp(role, "right") == 0 || std::strcmp(role, "RIGHT") == 0 || std::strcmp(role, "2") == 0);
+	}();
+	static const bool linked = []() {
+		const char* role = std::getenv("TC_LINK_ROLE");
+		return role && *role;
+	}();
+	if (!linked)
+	{
+		ready = FMVstarted;
+		return ready;
+	}
+	static HANDLE right_event = CreateEventW(nullptr, TRUE, FALSE, L"Local\\PCSX2x6_TC_RightInAttract");
+	if (is_right)
+	{
+		if (FMVstarted)
+		{
+			if (right_event)
+				SetEvent(right_event);
+			ready = true;
+		}
+	}
+	else if (right_event && WaitForSingleObject(right_event, 0) == WAIT_OBJECT_0)
+	{
+		Console.WriteLn(Color_StrongGreen, "[TC Link] The right cabinet has reached its attract mode.");
+		ready = true;
+	}
+#else
+	ready = FMVstarted;
+#endif
+	return ready;
+}

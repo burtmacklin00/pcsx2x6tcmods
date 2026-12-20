@@ -26,3 +26,8 @@ void CabinetLink_ReleaseExports(u32 table);
 // linked copy on this PC reported that its intro movie started (the 2P cabinet with
 // attract sound off shows no movie of its own). Used by fast boot and auto link start.
 bool CabinetLink_GameLoaded();
+
+// True once BOTH linked cabinets are in their attract mode and can take a start: the right
+// (2P) cabinet's own intro movie has started (it reaches attract last, in step with the
+// left one) and this copy has seen a movie too. Used by the auto link start.
+bool CabinetLink_BothReady();

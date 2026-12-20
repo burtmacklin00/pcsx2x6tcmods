@@ -810,12 +810,12 @@ namespace
 		const u32 now = g_FrameCount;
 		if (a.start_frame == 0)
 		{
-			const bool loaded = CabinetLink_GameLoaded();
+			const bool loaded = CabinetLink_BothReady();
 			if (!loaded && now < a.ready)
 				return false;
 			a.start_frame = std::max<u32>(now + a.delay, 1);
 			Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Game loaded (%s), starting in %u frames.",
-				loaded ? "intro movie on this or the other cabinet" : "time limit", a.delay);
+				loaded ? "both cabinets in attract" : "time limit", a.delay);
 		}
 		if (now < a.start_frame)
 			return false;
