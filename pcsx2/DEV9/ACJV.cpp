@@ -766,7 +766,7 @@ namespace
 {
 	struct AutoLink
 	{
-		bool init = false, on = false, done = false;
+		bool init = false, on = false, done = false, pedal_only = false;
 		float x = 0.72f, y = 0.58f;
 		u32 delay = 120, duration = 600, ready = 5400;
 		u32 start_frame = 0;
@@ -798,6 +798,8 @@ namespace
 				a.duration = static_cast<u32>(std::clamp(std::atof(v), 1.0, 120.0) * 60.0);
 			if (const char* v = std::getenv("TC_AUTO_LINK_READY"); v && *v)
 				a.ready = static_cast<u32>(std::clamp(std::atof(v), 5.0, 600.0) * 60.0);
+			if (const char* v = std::getenv("TC_AUTO_LINK_PEDAL_ONLY"); v && std::atoi(v) > 0)
+				a.pedal_only = true; // joining cabinet: only steps on the pedal, never shoots
 			if (a.on)
 				Console.WriteLn(Color_StrongGreen, "[TC Auto Link] On: will shoot (%.2f, %.2f) once the game has loaded.", a.x, a.y);
 		}
@@ -846,7 +848,7 @@ namespace
 		{
 			if (s_auto.phase < 6)
 				buttons |= start_bits;
-			else if (s_auto.phase >= 20 && s_auto.phase < 26)
+			else if (!s_auto.pedal_only && s_auto.phase >= 20 && s_auto.phase < 26)
 				buttons |= trigger_bits;
 		}
 		return buttons;
