@@ -13,6 +13,8 @@
 #endif
 #include "common/SettingsInterface.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <string>
@@ -749,6 +751,89 @@ static constexpr float GUN_CAM_VISIBLE_X = 230.0f / 320.0f;
 static constexpr float GUN_CAM_VISIBLE_Y = 140.0f / 224.0f;
 static u16 s_gunRawX[JVS_PLAYER_COUNT] = {0xFFFF, 0xFFFF};
 static u16 s_gunRawY[JVS_PLAYER_COUNT] = {0xFFFF, 0xFFFF};
+// TC mods (NF): auto link start. Once the game has loaded (its first movie starts), this
+// cabinet aims at the LINK PLAY panel and pulls trigger + Start a few times by itself, so
+// both linked copies begin one shared game with nobody having to time a join.
+//   TC_AUTO_LINK=1            turn it on
+//   TC_AUTO_LINK_AIM=x,y      where to shoot, as fractions of the picture (default 0.72,0.58)
+//   TC_AUTO_LINK_DELAY=sec    wait after the intro movie starts (default 2)
+//   TC_AUTO_LINK_TIME=sec     how long to keep shooting, 2 shots a second (default 10)
+//   TC_AUTO_LINK_READY=sec    start anyway after this much game time if no movie is seen (default 90)
+extern bool FMVstarted;
+extern uint g_FrameCount;
+namespace
+{
+	struct AutoLink
+	{
+		bool init = false, on = false, done = false;
+		float x = 0.72f, y = 0.58f;
+		u32 delay = 120, duration = 600, ready = 5400;
+		u32 start_frame = 0;
+	};
+	AutoLink s_auto;
+
+	// Returns true while the automatic shots are running; *fire says if the trigger is down now.
+	bool AutoLinkActive(bool* fire)
+	{
+		AutoLink& a = s_auto;
+		if (!a.init)
+		{
+			a.init = true;
+			const char* e = std::getenv("TC_AUTO_LINK");
+			a.on = e && std::atoi(e) > 0;
+			if (const char* v = std::getenv("TC_AUTO_LINK_AIM"); v && *v)
+			{
+				float fx = 0, fy = 0;
+				if (std::sscanf(v, "%f,%f", &fx, &fy) == 2 && fx > 0 && fx < 1 && fy > 0 && fy < 1)
+				{
+					a.x = fx;
+					a.y = fy;
+				}
+			}
+			if (const char* v = std::getenv("TC_AUTO_LINK_DELAY"); v && *v)
+				a.delay = static_cast<u32>(std::clamp(std::atof(v), 0.0, 120.0) * 60.0);
+			if (const char* v = std::getenv("TC_AUTO_LINK_TIME"); v && *v)
+				a.duration = static_cast<u32>(std::clamp(std::atof(v), 1.0, 120.0) * 60.0);
+			if (const char* v = std::getenv("TC_AUTO_LINK_READY"); v && *v)
+				a.ready = static_cast<u32>(std::clamp(std::atof(v), 5.0, 600.0) * 60.0);
+			if (a.on)
+				Console.WriteLn(Color_StrongGreen, "[TC Auto Link] On: will shoot (%.2f, %.2f) once the game has loaded.", a.x, a.y);
+		}
+		if (fire)
+			*fire = false;
+		if (!a.on || a.done)
+			return false;
+		const u32 now = g_FrameCount;
+		if (a.start_frame == 0)
+		{
+			if (!FMVstarted && now < a.ready)
+				return false;
+			a.start_frame = std::max<u32>(now + a.delay, 1);
+			Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Game loaded (%s), starting in %u frames.",
+				FMVstarted ? "intro movie" : "time limit", a.delay);
+		}
+		if (now < a.start_frame)
+			return false;
+		if (now >= a.start_frame + a.duration)
+		{
+			a.done = true;
+			Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Finished, controls are back with the player.");
+			return false;
+		}
+		if (fire)
+			*fire = ((now - a.start_frame) % 30) < 6;
+		return true;
+	}
+
+	u16 AutoLinkBits(const GunMapping* gm)
+	{
+		bool fire = false;
+		if (!gm || !AutoLinkActive(&fire) || !fire)
+			return 0;
+		return static_cast<u16>(gm->p1_trigger | (gm->p1_start ? gm->p1_start : JVS_BTN_START));
+	}
+} // namespace
+
 static bool s_gunForceOff = false;
 void ACJV::SetGunForceOffscreen(bool held) { s_gunForceOff = held; }
 static float s_gunContour = 0.01f;
@@ -770,8 +855,13 @@ static void UpdateLightgunFromMouse()
 		GSTranslateWindowToDisplayCoordinates(mx, my, &mdx, &mdy);
 		if (unclamped)
 			GSTranslateWindowToDisplayCoordinatesUnclamped(mx, my, &udx, &udy);
-		const float dx = s_gunAimJoystick[p] ? s_gunRelativeDX[p] : (unclamped ? udx : mdx);
-		const float dy = s_gunAimJoystick[p] ? s_gunRelativeDY[p] : (unclamped ? udy : mdy);
+		float dx = s_gunAimJoystick[p] ? s_gunRelativeDX[p] : (unclamped ? udx : mdx);
+		float dy = s_gunAimJoystick[p] ? s_gunRelativeDY[p] : (unclamped ? udy : mdy);
+		if (p == 0 && AutoLinkActive(nullptr))
+		{
+			dx = s_auto.x; // auto link start: aim at the LINK PLAY panel
+			dy = s_auto.y;
+		}
 		if (camera)
 		{
 			const float fx = 0.5f + (dx - 0.5f) * GUN_CAM_VISIBLE_X;
@@ -1104,7 +1194,7 @@ void do_jvs_packet(const u8* input, u8* output) {
 
 			u16 p1btn = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
 			if (m_jvsMode == JVS_MODE::LIGHTGUN)
-				p1btn |= PedalKeyBits(0, m_gunMapping);
+				p1btn |= PedalKeyBits(0, m_gunMapping) | AutoLinkBits(m_gunMapping);
 			if (s_lightgun_link_2p)
 				p1btn |= m_gunMapping->link_2p; // test menu reads it as LINK AS : 2 (RIGHT)
 			if (s_shutter)
