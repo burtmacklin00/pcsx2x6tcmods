@@ -3209,13 +3209,18 @@ void VMManager::Internal::VSyncOnCPUThread()
 
 	if (s_tc_fast_boot_limit > 0)
 	{
-		const bool tc_loaded = CabinetLink_GameLoaded();
+		// Linked copies stay at full speed (and silent) until BOTH cabinets are in attract,
+		// because the 2P cabinet only joins the attract loop on the 1P cabinet's next loop.
+		const bool tc_loaded = CabinetLink_BothReady();
+		if (s_tc_fast_boot_frames == 0)
+			SPU2::SetOutputVolume(0);
 		if (tc_loaded || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
 		{
 			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
 				s_tc_fast_boot_frames, tc_loaded ? "game loaded" : "time limit");
 			s_tc_fast_boot_limit = 0;
 			SetLimiterMode(LimiterModeType::Nominal);
+			SPU2::SetOutputVolume(EmuConfig.SPU2.StandardVolume);
 		}
 	}
 
