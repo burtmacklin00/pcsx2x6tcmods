@@ -3209,9 +3209,8 @@ void VMManager::Internal::VSyncOnCPUThread()
 
 	if (s_tc_fast_boot_limit > 0)
 	{
-		// Linked copies stay at full speed (and silent) until BOTH cabinets are in attract,
-		// because the 2P cabinet only joins the attract loop on the 1P cabinet's next loop.
-		const bool tc_loaded = CabinetLink_BothReady();
+		// Each copy runs at full speed (and silent) until its own first movie starts.
+		const bool tc_loaded = FMVstarted;
 		if (s_tc_fast_boot_frames == 0)
 			SPU2::SetOutputVolume(0);
 		if (tc_loaded || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
