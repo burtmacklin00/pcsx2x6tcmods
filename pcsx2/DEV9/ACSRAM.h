@@ -28,5 +28,6 @@ namespace ACSRAM
     //storage
     int ReadFile();
     int WriteFile();
+    void AutoSaveTick();
     void Clear(u8 fillerbyte = 0x0);
 }

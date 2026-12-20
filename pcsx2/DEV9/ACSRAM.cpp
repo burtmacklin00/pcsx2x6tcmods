@@ -100,10 +100,25 @@ u16 ACSRAM::Read16(u32 addr) {
     return 0;
 }
 
+static u32 s_dirty_frames = 0;
+
 void ACSRAM::Write16(u32 addr, u16 val) {
     u32 T = GET_SRAM_OFF(addr);
     if (T < ACSRAM_MAX_SIZE) {
         ACSRAM_LOG("write16 [%04X]=%02X", T, val);
+        if (ACSRAM::buffer[T] != static_cast<u8>(val))
+            s_dirty_frames = 1; // TC mods (NF): changed, save soon
         ACSRAM::buffer[T] = val;
     } else OOB_REPORT(T);
+}
+
+// TC mods (NF): save the SRAM about a second after the game last changed it, so test menu
+// settings (free play, coins, calibration) survive even if the emulator is force-closed.
+void ACSRAM::AutoSaveTick() {
+    if (s_dirty_frames == 0)
+        return;
+    if (++s_dirty_frames > 60) {
+        s_dirty_frames = 0;
+        ACSRAM::WriteFile();
+    }
 }

@@ -3205,6 +3205,8 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 
 void VMManager::Internal::VSyncOnCPUThread()
 {
+	ACSRAM::AutoSaveTick();
+
 	if (s_tc_fast_boot_limit > 0)
 	{
 		const bool tc_loaded = CabinetLink_GameLoaded();
