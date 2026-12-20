@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "common/HashCombine.h"
 #include "common/WindowInfo.h"
 #include "GS/GS.h"
@@ -1350,6 +1352,8 @@ static inline u32 GetVertexAlignment(GSHWDrawConfig::VSExpand expand)
 			return 1;
 	}
 }
+
+extern std::atomic<bool> g_tc_fast_boot_present_skip;
 
 class GSDevice : public GSAlignedClass<32>
 {

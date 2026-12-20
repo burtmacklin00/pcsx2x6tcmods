@@ -206,6 +206,7 @@ static bool s_gs_open_on_initialize = false;
 static bool s_thread_affinities_set = false;
 static bool s_acgame_sys256 = false;
 
+extern std::atomic<bool> g_tc_fast_boot_present_skip; // GSDevice.cpp
 static u32 s_tc_fast_boot_frames = 0;
 static u32 s_tc_fast_boot_limit = 0;
 extern bool FMVstarted;
@@ -1769,6 +1770,7 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 	// until the game's first movie starts (or TC_FAST_BOOT emulated seconds pass).
 	s_tc_fast_boot_frames = 0;
 	s_tc_fast_boot_limit = 0;
+	g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
 	if (const char* fb = std::getenv("TC_FAST_BOOT"); fb && std::atoi(fb) > 0)
 		s_tc_fast_boot_limit = static_cast<u32>(std::atoi(fb)) * 60;
 
@@ -1776,6 +1778,7 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 	{
 		// Turbo (a fixed multiple, [Framerate] TurboScalar) rather than unlimited: two unlimited
 		// copies fight over the PC and one gets starved, so they finish booting far apart.
+		g_tc_fast_boot_present_skip.store(true, std::memory_order_relaxed);
 		s_limiter_mode = LimiterModeType::Turbo;
 		Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Running at turbo speed until the game's intro starts.");
 	}
@@ -3220,6 +3223,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
 				s_tc_fast_boot_frames, tc_loaded ? "game loaded" : "time limit");
 			s_tc_fast_boot_limit = 0;
+			g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
 			SetLimiterMode(LimiterModeType::Nominal);
 			SPU2::SetOutputVolume(EmuConfig.SPU2.StandardVolume);
 		}

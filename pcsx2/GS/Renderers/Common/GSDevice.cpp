@@ -397,8 +397,23 @@ bool GSDevice::AcquireWindow(bool recreate_window)
 	return true;
 }
 
+// TC mods (NF): set while the linked arcade copies fast boot. Only about 20 frames a second
+// are shown then, because showing every frame can hold one of the two windows to the screen's
+// refresh rate (seen on laptop graphics), which made that copy boot at normal speed.
+std::atomic<bool> g_tc_fast_boot_present_skip{false};
+
 bool GSDevice::ShouldSkipPresentingFrame()
 {
+	if (g_tc_fast_boot_present_skip.load(std::memory_order_relaxed))
+	{
+		const u64 period = GetTickFrequency() / 20;
+		const u64 now = GetCPUTicks();
+		if (now - m_last_frame_displayed_time < period)
+			return true;
+		m_last_frame_displayed_time = now;
+		return false;
+	}
+
 	// Only needed with FIFO.
 	if (!m_allow_present_throttle || m_vsync_mode != GSVSyncMode::FIFO)
 		return false;
