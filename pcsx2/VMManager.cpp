@@ -1774,8 +1774,10 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 
 	if (s_tc_fast_boot_limit > 0)
 	{
-		s_limiter_mode = LimiterModeType::Unlimited;
-		Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Running at full speed until the game's intro starts.");
+		// Turbo (a fixed multiple, [Framerate] TurboScalar) rather than unlimited: two unlimited
+		// copies fight over the PC and one gets starved, so they finish booting far apart.
+		s_limiter_mode = LimiterModeType::Turbo;
+		Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Running at turbo speed until the game's intro starts.");
 	}
 	else if (boot_params.start_unlimited.value_or(false))
 		s_limiter_mode = LimiterModeType::Unlimited;
