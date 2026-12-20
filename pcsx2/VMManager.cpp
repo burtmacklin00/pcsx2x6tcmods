@@ -64,6 +64,7 @@
 
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <sstream>
 
@@ -204,6 +205,9 @@ static bool s_gs_open_on_initialize = false;
 static bool s_thread_affinities_set = false;
 static bool s_acgame_sys256 = false;
 
+static u32 s_tc_fast_boot_frames = 0;
+static u32 s_tc_fast_boot_limit = 0;
+extern bool FMVstarted;
 static LimiterModeType s_limiter_mode = LimiterModeType::Nominal;
 static s64 s_limiter_ticks_per_frame = 0;
 static u64 s_limiter_frame_start = 0;
@@ -1760,7 +1764,19 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 	if (Achievements::IsHardcoreModeActive() && (!state_to_load.empty() || DebugInterface::getPauseOnEntry()))
 		return VMBootResult::PromptDisableHardcoreMode;
 
-	if (boot_params.start_unlimited.value_or(false))
+	// TC mods (NF): fast boot for the linked arcade copies. Run with no speed limit
+	// until the game's first movie starts (or TC_FAST_BOOT emulated seconds pass).
+	s_tc_fast_boot_frames = 0;
+	s_tc_fast_boot_limit = 0;
+	if (const char* fb = std::getenv("TC_FAST_BOOT"); fb && std::atoi(fb) > 0)
+		s_tc_fast_boot_limit = static_cast<u32>(std::atoi(fb)) * 60;
+
+	if (s_tc_fast_boot_limit > 0)
+	{
+		s_limiter_mode = LimiterModeType::Unlimited;
+		Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Running at full speed until the game's intro starts.");
+	}
+	else if (boot_params.start_unlimited.value_or(false))
 		s_limiter_mode = LimiterModeType::Unlimited;
 	else if (boot_params.start_turbo.value_or(false))
 		s_limiter_mode = LimiterModeType::Turbo;
@@ -3188,6 +3204,17 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 
 void VMManager::Internal::VSyncOnCPUThread()
 {
+	if (s_tc_fast_boot_limit > 0)
+	{
+		if (FMVstarted || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
+		{
+			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
+				s_tc_fast_boot_frames, FMVstarted ? "intro started" : "time limit");
+			s_tc_fast_boot_limit = 0;
+			SetLimiterMode(LimiterModeType::Nominal);
+		}
+	}
+
 	Pad::UpdateMacroButtons();
 
 	Patch::ApplyVsyncPatches();
