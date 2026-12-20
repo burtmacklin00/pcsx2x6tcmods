@@ -1,6 +1,7 @@
 #include "common/Console.h"
 #include "ACMACROS.h"
 #include "ACJV.h"
+#include "CabinetLink.h"
 #include "ACUART.h"
 #include "ACCardReader.h"
 #include "Config.h"
@@ -807,11 +808,12 @@ namespace
 		const u32 now = g_FrameCount;
 		if (a.start_frame == 0)
 		{
-			if (!FMVstarted && now < a.ready)
+			const bool loaded = CabinetLink_GameLoaded();
+			if (!loaded && now < a.ready)
 				return false;
 			a.start_frame = std::max<u32>(now + a.delay, 1);
 			Console.WriteLn(Color_StrongGreen, "[TC Auto Link] Game loaded (%s), starting in %u frames.",
-				FMVstarted ? "intro movie" : "time limit", a.delay);
+				loaded ? "intro movie on this or the other cabinet" : "time limit", a.delay);
 		}
 		if (now < a.start_frame)
 			return false;

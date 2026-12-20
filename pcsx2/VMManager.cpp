@@ -42,6 +42,7 @@
 #include "USB/USB.h"
 #include "Vif_Dynarec.h"
 #include "VMManager.h"
+#include "CabinetLink.h"
 #include "ps2/BiosTools.h"
 
 #include "common/Console.h"
@@ -3206,10 +3207,11 @@ void VMManager::Internal::VSyncOnCPUThread()
 {
 	if (s_tc_fast_boot_limit > 0)
 	{
-		if (FMVstarted || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
+		const bool tc_loaded = CabinetLink_GameLoaded();
+		if (tc_loaded || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
 		{
 			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
-				s_tc_fast_boot_frames, FMVstarted ? "intro started" : "time limit");
+				s_tc_fast_boot_frames, tc_loaded ? "game loaded" : "time limit");
 			s_tc_fast_boot_limit = 0;
 			SetLimiterMode(LimiterModeType::Nominal);
 		}

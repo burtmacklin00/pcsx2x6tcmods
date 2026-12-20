@@ -21,3 +21,8 @@ using CabinetLinkHLE = int (*)();
 CabinetLinkHLE CabinetLink_ImportHLE(const std::string& library, u16 index);
 void CabinetLink_RegisterExports(u32 table);
 void CabinetLink_ReleaseExports(u32 table);
+
+// True once the game has loaded: this copy's intro movie has started, or the other
+// linked copy on this PC reported that its intro movie started (the 2P cabinet with
+// attract sound off shows no movie of its own). Used by fast boot and auto link start.
+bool CabinetLink_GameLoaded();

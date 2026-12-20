@@ -792,3 +792,31 @@ void CabinetLink_ReleaseExports(u32 table)
 		s_state->delay = 0;
 	}
 }
+
+extern bool FMVstarted;
+
+bool CabinetLink_GameLoaded()
+{
+	static bool loaded = false;
+	if (loaded)
+		return true;
+#ifdef _WIN32
+	// Manual-reset event shared by the emulator copies of this user session. It goes away
+	// when the last copy closes, so each launch starts unset.
+	static HANDLE event = CreateEventW(nullptr, TRUE, FALSE, L"Local\\PCSX2x6_TC_GameLoaded");
+	if (FMVstarted)
+	{
+		if (event)
+			SetEvent(event);
+		loaded = true;
+	}
+	else if (event && WaitForSingleObject(event, 0) == WAIT_OBJECT_0)
+	{
+		Console.WriteLn(Color_StrongGreen, "[TC Link] The other cabinet reports the game has loaded.");
+		loaded = true;
+	}
+#else
+	loaded = FMVstarted;
+#endif
+	return loaded;
+}
