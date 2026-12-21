@@ -3211,6 +3211,7 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 void VMManager::Internal::VSyncOnCPUThread()
 {
 	ACSRAM::AutoSaveTick();
+	AN986Link_FrameTick();
 
 	if (s_tc_fast_boot_limit > 0)
 	{

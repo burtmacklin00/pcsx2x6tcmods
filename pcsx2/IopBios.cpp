@@ -1216,6 +1216,8 @@ namespace R3000A
 
 			const std::string modname = iopMemReadString(a0 + 12);
 			const u32 version = iopMemRead32(a0 + 8);
+			if (modname == "an986")
+				AN986Link_DriverRegistered();
 			if (modname == "thbase")
 			{
 				CurrentBiosInformation.iopThreadListAddr = GetThreadList(a0, version);

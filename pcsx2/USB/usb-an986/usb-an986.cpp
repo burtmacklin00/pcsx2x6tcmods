@@ -46,6 +46,14 @@ static constexpr an_socket_t AN_BAD_SOCKET = -1;
 #define an_close_socket close
 #endif
 
+#include "CabinetLink.h"
+
+static USBDevice* s_an986_dev = nullptr;
+static bool s_an986_vendor_seen = false;
+static bool s_an986_active = false; // the game's driver has loaded
+static int s_an986_wait = 0;       // frames since then
+static int s_an986_replugs = 0;
+
 namespace usb_an986
 {
 	// ------------------------------------------------------------------
@@ -302,8 +310,15 @@ namespace usb_an986
 	static void handle_control(USBDevice* dev, USBPacket* p, int request, int value, int index, int length, uint8_t* data)
 	{
 		AN986State* s = USB_CONTAINER_OF(dev, AN986State, dev);
+		static int setup_logged = 0;
+		if (setup_logged < 24 && (request & 0x6000) == 0)
+		{
+			setup_logged++;
+			Console.WriteLn("[TC4 Link] adapter setup %04x val %04x len %d", request, value, length);
+		}
 		if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0)
 			return;
+		s_an986_vendor_seen = true;
 
 		const u8 reg = static_cast<u8>(index);
 		static int logged = 0;
@@ -438,6 +453,8 @@ namespace usb_an986
 
 	static void handle_destroy(USBDevice* dev)
 	{
+		if (s_an986_dev == dev)
+			s_an986_dev = nullptr;
 		AN986State* s = USB_CONTAINER_OF(dev, AN986State, dev);
 		s->cable.Close();
 		delete s;
@@ -492,6 +509,11 @@ namespace usb_an986
 		usb_desc_init(&s->dev);
 		usb_ep_init(&s->dev);
 		reset_regs(s);
+		s_an986_dev = &s->dev;
+		s_an986_vendor_seen = false;
+		s_an986_active = false;
+		s_an986_wait = 0;
+		s_an986_replugs = 0;
 		return &s->dev;
 	}
 
@@ -527,3 +549,39 @@ namespace usb_an986
 		return true;
 	}
 } // namespace usb_an986
+
+void AN986Link_DriverRegistered()
+{
+	if (s_an986_dev && !s_an986_vendor_seen)
+	{
+		s_an986_active = true;
+		s_an986_wait = 0;
+	}
+}
+
+void AN986Link_FrameTick()
+{
+	if (!s_an986_active || !s_an986_dev)
+		return;
+	if (s_an986_vendor_seen || s_an986_replugs >= 5)
+	{
+		s_an986_active = false;
+		return;
+	}
+	USBPort* port = s_an986_dev->port;
+	if (!port)
+		return;
+	s_an986_wait++;
+	if (s_an986_wait == 45 && s_an986_dev->state != USB_STATE_NOTATTACHED)
+	{
+		Console.WriteLn(Color_StrongGreen, "[TC4 Link] The game's driver has not found the adapter; plugging it in again (try %d).", s_an986_replugs + 1);
+		usb_detach(port);
+	}
+	else if (s_an986_wait == 75)
+	{
+		if (s_an986_dev->state == USB_STATE_NOTATTACHED)
+			usb_attach(port);
+		s_an986_replugs++;
+		s_an986_wait = -240; // look again in about 4 seconds
+	}
+}

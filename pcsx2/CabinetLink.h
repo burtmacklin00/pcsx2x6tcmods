@@ -31,3 +31,9 @@ bool CabinetLink_GameLoaded();
 // (2P) cabinet's own intro movie has started (it reaches attract last, in step with the
 // left one) and this copy has seen a movie too. Used by the auto link start.
 bool CabinetLink_BothReady();
+
+// AN986 link adapter (TC4, Cobra): older USB drivers only bind a device that
+// connects after its driver has loaded. If the game's AN986 driver loaded but
+// never talked to the adapter, the adapter is unplugged and plugged back in.
+void AN986Link_DriverRegistered();
+void AN986Link_FrameTick();

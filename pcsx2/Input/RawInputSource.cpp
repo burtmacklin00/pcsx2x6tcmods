@@ -565,6 +565,19 @@ void RawInputSource::ProcessRawInput(const RAWINPUT* raw, HWND render_hwnd)
 			}
 		}
 	}
+	else if (rm.lLastX != 0 || rm.lLastY != 0)
+	{
+		// TC mods: an ordinary (relative) mouse or touchpad has no position of its own, so it
+		// aims with the Windows cursor. Lets the games be tried without a light gun.
+		POINT pt;
+		if (GetCursorPos(&pt) && ScreenToClient(coord_hwnd, &pt))
+		{
+			InputManager::UpdatePointerAbsolutePosition(
+				pointer_index,
+				static_cast<float>(pt.x),
+				static_cast<float>(pt.y));
+		}
+	}
 	static constexpr struct
 	{
 		USHORT down_flag;
