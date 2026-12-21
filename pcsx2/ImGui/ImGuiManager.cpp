@@ -1067,7 +1067,10 @@ void ImGuiManager::RenderOSD()
 	DrawOSDMessages(current_time);
 
 	// Cursors are always last.
-	DrawSoftwareCursors();
+	// TC mods: no crosshairs while a linked copy is still booting (fast boot); they come
+	// on with the game's intro.
+	if (!g_tc_fast_boot_present_skip.load(std::memory_order_relaxed))
+		DrawSoftwareCursors();
 }
 
 float ImGuiManager::GetGlobalScale()
