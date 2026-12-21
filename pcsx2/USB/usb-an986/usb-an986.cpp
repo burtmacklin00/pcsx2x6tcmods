@@ -491,7 +491,17 @@ namespace usb_an986
 		s->dev.speed = USB_SPEED_FULL;
 		s->desc.full = &s->desc_dev;
 		s->desc.str = strings;
-		if (usb_desc_parse_dev(dev_descriptor, sizeof(dev_descriptor), s->desc, s->desc_dev) < 0 ||
+		// Cobra's gun driver (usbgun) claims every namco device whose revision is 1.xx, which
+		// takes the adapter away from the network driver. TC_LINK_ADAPTER_REV sets another
+		// revision (the launcher uses 2 for Cobra); TC4 keeps the 1.01 it was tested with.
+		static uint8_t dev_desc_rw[sizeof(dev_descriptor)];
+		std::memcpy(dev_desc_rw, dev_descriptor, sizeof(dev_descriptor));
+		if (const char* rev = std::getenv("TC_LINK_ADAPTER_REV"); rev && std::atoi(rev) > 0 && std::atoi(rev) < 100)
+		{
+			dev_desc_rw[13] = static_cast<uint8_t>(std::atoi(rev));
+			Console.WriteLn("[TC4 Link] adapter revision set to %d.%02x", std::atoi(rev), dev_desc_rw[12]);
+		}
+		if (usb_desc_parse_dev(dev_desc_rw, sizeof(dev_desc_rw), s->desc, s->desc_dev) < 0 ||
 			usb_desc_parse_config(config_descriptor, sizeof(config_descriptor), s->desc_dev) < 0)
 		{
 			handle_destroy(&s->dev);
