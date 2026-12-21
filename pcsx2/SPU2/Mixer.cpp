@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include <cstdlib>
+#include <algorithm>
 #include "Host/AudioStream.h"
 #include "SPU2/Debug.h"
 #include "SPU2/defs.h"
@@ -548,6 +550,24 @@ void spu2Mix()
 
 			// CDDA is on Core 1:
 			(PlayMode & 8) ? StereoOut32::Empty : ApplyVolume(Cores[1].ReadInput(), Cores[1].InpVol)};
+
+	// TC mods: TC_AUDIO_STREAM_VOL (0-100) scales the streamed audio (movies and streamed
+	// music) of this emulator copy, leaving the sample voices (shots, hits, speech samples)
+	// alone. The 2P launchers use it on the right-hand copy so the two cabinets do not echo.
+	static const int tc_stream_vol = []() {
+		const char* e = std::getenv("TC_AUDIO_STREAM_VOL");
+		return (e && *e) ? std::clamp(std::atoi(e), 0, 100) : 100;
+	}();
+	if (tc_stream_vol != 100)
+	{
+		for (StereoOut32& in : InputData)
+		{
+			in.Left = in.Left * tc_stream_vol / 100;
+			in.Right = in.Right * tc_stream_vol / 100;
+		}
+		RawInput0.Left = RawInput0.Left * tc_stream_vol / 100;
+		RawInput0.Right = RawInput0.Right * tc_stream_vol / 100;
+	}
 
 #ifdef PCSX2_DEVBUILD
 	WaveDump::WriteCore(0, CoreSrc_Input, InputData[0]);
