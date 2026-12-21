@@ -884,11 +884,97 @@ void CabinetLink_StartTogether()
 	}
 	Console.WriteLn(Color_StrongGreen, "[TC Link] Loaded first; holding for the other cabinet.");
 	const DWORD t0 = GetTickCount();
-	const DWORD res = WaitForSingleObject(other, 10000); // safety limit only
+	const DWORD res = WaitForSingleObject(other, 30000); // safety limit only
 	Console.WriteLn(Color_StrongGreen, "[TC Link] %s after %u ms.", res == WAIT_OBJECT_0 ? "Other cabinet loaded, starting together" : "Other cabinet did not report in, starting anyway",
 		static_cast<unsigned>(GetTickCount() - t0));
 #endif
 }
+
+// Boot lockstep (NF): while both linked copies are fast booting, neither may run more than a
+// few frames ahead of the other, so a slow start on one side cannot leave it far behind.
+#ifdef _WIN32
+namespace
+{
+	struct BootShared
+	{
+		volatile LONG frame[2];
+		volatile LONG done[2];
+	};
+	BootShared* bs_shared = nullptr;
+	int bs_me = -1;
+	bool bs_off = false;
+	DWORD bs_waited_ms = 0;
+
+	void BootSyncOpen()
+	{
+		if (bs_shared || bs_off)
+			return;
+		const char* role = std::getenv("TC_LINK_ROLE");
+		const char* on = std::getenv("TC_START_TOGETHER");
+		if (!role || !*role || (on && std::atoi(on) == 0))
+		{
+			bs_off = true;
+			return;
+		}
+		bs_me = (role[0] == 'l' || role[0] == 'L') ? 0 : 1;
+		HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BootShared), L"Local\\PCSX2x6_TC_BootSync");
+		if (map)
+			bs_shared = static_cast<BootShared*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(BootShared)));
+		if (!bs_shared)
+		{
+			bs_off = true;
+			return;
+		}
+		bs_shared->frame[bs_me] = 0;
+		bs_shared->done[bs_me] = 0;
+		if (bs_me == 0) // the left copy starts first: clear what an earlier run left behind
+		{
+			bs_shared->frame[1] = 0;
+			bs_shared->done[1] = 0;
+		}
+	}
+} // namespace
+
+void CabinetLink_BootSync(u32 frame)
+{
+	BootSyncOpen();
+	if (!bs_shared)
+		return;
+	const int other = 1 - bs_me;
+	InterlockedExchange(&bs_shared->frame[bs_me], static_cast<LONG>(frame));
+	// Wait while this copy is ahead. Safety limits only: 25 s for the other copy to appear at
+	// all, and 20 s in total of waiting on a copy that has stopped moving.
+	LONG last = bs_shared->frame[other];
+	DWORD stuck = 0;
+	while (!bs_shared->done[other] && static_cast<LONG>(frame) > bs_shared->frame[other] + 3)
+	{
+		Sleep(1);
+		const LONG cur = bs_shared->frame[other];
+		if (cur != last)
+		{
+			last = cur;
+			stuck = 0;
+		}
+		else if (++stuck > (cur == 0 ? 25000u : 4000u) || ++bs_waited_ms > 60000u)
+		{
+			Console.Warning("[TC Link] The other cabinet is not keeping up; boot lockstep released.");
+			bs_shared->done[bs_me] = 1;
+			bs_shared = nullptr;
+			bs_off = true;
+			return;
+		}
+	}
+}
+
+void CabinetLink_BootSyncDone()
+{
+	if (bs_shared)
+		bs_shared->done[bs_me] = 1;
+}
+#else
+void CabinetLink_BootSync(u32) {}
+void CabinetLink_BootSyncDone() {}
+#endif
 
 // ---------------------------------------------------------------------------------------
 // Link outputs (NF): Hook of the Reaper / MAME-style network outputs for the two linked
@@ -933,6 +1019,40 @@ namespace
 	int lo_previous = -1, lo_ammo = 0, lo_life = -1, lo_candidate = -1;
 	long long lo_gap = -1, lo_life_since = 0;
 	int lo_p2_ammo = 0, lo_p2_life = 0; // last values reported by the right copy
+	int lo_ammo_off = 0, lo_ammo_logs = 0;
+	long long lo_ammo_log_at = 0;
+
+	int lo_out_port = 8000, lo_udp_port = 47340;
+	bool lo_udp_bound = false;
+	long long lo_retry_at = 0;
+
+	// Left copy: open the HOTR port and the port the right copy reports to. Either can still be
+	// held for a moment by an emulator that is closing, so this is tried again until it works.
+	bool LoOpenLeft()
+	{
+		u_long nonblock = 1;
+		if (!lo_udp_bound && lo_udp != INVALID_SOCKET)
+			lo_udp_bound = (bind(lo_udp, reinterpret_cast<const sockaddr*>(&lo_left_addr), sizeof(lo_left_addr)) != SOCKET_ERROR);
+		if (lo_listener == INVALID_SOCKET)
+		{
+			SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			BOOL exclusive = TRUE;
+			sockaddr_in addr = {};
+			addr.sin_family = AF_INET;
+			addr.sin_port = htons(static_cast<u16>(lo_out_port));
+			addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			if (l != INVALID_SOCKET)
+			{
+				setsockopt(l, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+				if (bind(l, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR || listen(l, 4) == SOCKET_ERROR ||
+					ioctlsocket(l, FIONBIO, &nonblock) == SOCKET_ERROR)
+					closesocket(l);
+				else
+					lo_listener = l;
+			}
+		}
+		return lo_listener != INVALID_SOCKET && lo_udp_bound;
+	}
 
 	long long LoNow()
 	{
@@ -947,6 +1067,7 @@ namespace
 		{
 			if (send(*it, text.data(), static_cast<int>(text.size()), 0) != static_cast<int>(text.size()))
 			{
+				Console.Warning("[Link Outputs] Hook of the Reaper connection lost; waiting for it to reconnect.");
 				closesocket(*it);
 				it = lo_clients.erase(it);
 			}
@@ -998,6 +1119,8 @@ void LinkOutputs_Stop()
 	if (lo_udp != INVALID_SOCKET)
 		closesocket(lo_udp);
 	lo_listener = lo_udp = INVALID_SOCKET;
+	lo_udp_bound = false;
+	lo_retry_at = 0;
 	if (lo_wsa)
 		WSACleanup();
 	lo_wsa = false;
@@ -1073,24 +1196,12 @@ void LinkOutputs_Start(const std::string& game)
 		return;
 	}
 
-	if (bind(lo_udp, reinterpret_cast<const sockaddr*>(&lo_left_addr), sizeof(lo_left_addr)) == SOCKET_ERROR)
-		Console.Error("[Link Outputs] Could not open UDP %d; player 2 outputs will be missing.", base + 20);
-
-	lo_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-	BOOL exclusive = TRUE;
-	setsockopt(lo_listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
-	sockaddr_in addr = {};
-	addr.sin_family = AF_INET;
-	addr.sin_port = htons(static_cast<u16>(out_port));
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	if (lo_listener == INVALID_SOCKET || bind(lo_listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
-		listen(lo_listener, 4) == SOCKET_ERROR || ioctlsocket(lo_listener, FIONBIO, &nonblock) == SOCKET_ERROR)
-	{
-		Console.Error("[Link Outputs] Port %d is in use; the game continues without outputs.", out_port);
-		LinkOutputs_Stop();
-		return;
-	}
-	Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (left cabinet = P1, right cabinet = P2).", lo_profile->name, out_port);
+	lo_out_port = out_port;
+	lo_udp_port = base + 20;
+	if (LoOpenLeft())
+		Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (left cabinet = P1, right cabinet = P2).", lo_profile->name, out_port);
+	else
+		Console.Warning("[Link Outputs] Port %d is still in use (an emulator that is closing?); trying again every second.", out_port);
 }
 
 void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value)
@@ -1115,6 +1226,12 @@ void LinkOutputs_Tick()
 	const LoProfile* profile = lo_profile;
 	const long long now = LoNow();
 
+	if (lo_role == 1 && (lo_listener == INVALID_SOCKET || !lo_udp_bound) && now >= lo_retry_at)
+	{
+		lo_retry_at = now + 1000;
+		if (LoOpenLeft())
+			Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (opened on a later try).", profile->name, lo_out_port);
+	}
 	if (lo_role == 1 && lo_listener != INVALID_SOCKET)
 	{
 		// new HOTR connections (never blocks the emulation thread)
@@ -1242,7 +1359,38 @@ void LinkOutputs_Tick()
 		}
 	}
 
-	const int a = LoRead(profile->ammo1), b = LoRead(profile->ammo2);
+	// Ammo. ammo1 is the counter the game shows; ammo2 sits in the player's data. The parent
+	// emulator only trusted the value while both were equal, which is only true for the handgun.
+	// For the games with several weapons the shown counter is also accepted when one of the
+	// neighbouring values in the player's data matches it (the selected weapon's own count).
+	const int a = LoRead(profile->ammo1);
+	int b = LoRead(profile->ammo2);
+	if (profile->jvs && a != b && a >= 0 && a <= profile->maxAmmo)
+	{
+		for (int off = -0x60; off <= 0x60; off += 4)
+		{
+			if (off != 0 && LoRead(profile->ammo2 + off) == a)
+			{
+				b = a;
+				if (off != lo_ammo_off)
+				{
+					lo_ammo_off = off;
+					Console.WriteLn("[Link Outputs] ammo follows the value at %+d from the handgun count (now %d).", off, a);
+				}
+				break;
+			}
+		}
+		if (a != b && now >= lo_ammo_log_at && lo_ammo_logs < 40)
+		{
+			// nothing matched: note what is there, so the layout can be worked out from the log
+			lo_ammo_log_at = now + 1500;
+			lo_ammo_logs++;
+			std::string row;
+			for (int off = -0x40; off <= 0x40; off += 4)
+				row += std::to_string(LoRead(profile->ammo2 + off)) + " ";
+			Console.WriteLn("[Link Outputs] ammo shown %d, handgun count %d, nearby: %s", a, LoRead(profile->ammo2), row.c_str());
+		}
+	}
 	if (a == b && a >= 0 && a <= profile->maxAmmo)
 	{
 		if (lo_gap >= 0)

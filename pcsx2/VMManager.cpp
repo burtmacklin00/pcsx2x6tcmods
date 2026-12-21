@@ -3222,11 +3222,14 @@ void VMManager::Internal::VSyncOnCPUThread()
 		const bool tc_loaded = FMVstarted;
 		if (s_tc_fast_boot_frames == 0)
 			SPU2::SetOutputVolume(0);
+		if (!tc_loaded)
+			CabinetLink_BootSync(s_tc_fast_boot_frames); // neither linked copy may run ahead of the other
 		if (tc_loaded || ++s_tc_fast_boot_frames >= s_tc_fast_boot_limit)
 		{
 			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
 				s_tc_fast_boot_frames, tc_loaded ? "game loaded" : "time limit");
 			s_tc_fast_boot_limit = 0;
+			CabinetLink_BootSyncDone();
 			CabinetLink_StartTogether(); // linked copies: wait for the other one so both intros start together
 			g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
 			SetLimiterMode(LimiterModeType::Nominal);
