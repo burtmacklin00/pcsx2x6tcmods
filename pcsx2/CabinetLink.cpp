@@ -997,11 +997,14 @@ namespace
 		int maxAmmo;
 		unsigned int recoilMask;
 		bool impacts;
+		int weapons = 0;      // >0: ammo2 is the first of this many per-weapon counts...
+		int weapon_sel = 0;   // ...and the selected weapon's number is at this offset from ammo2
 	};
 	constexpr LoProfile lo_profiles[] = {
 		{"NM00021", "cobra_2p", 0x59ae98, 0x59c0f0, 0x59bb60, false, 9, 0, false},
 		{"NM00032", "tc4_2p", 0xa46510, 0xa6d9c4, 0xa6d854, true, 999, 0x80, true},
-		{"NM00012", "tc3_2p", 0x379da8, 0x187c434, 0x187c2c0, true, 999, 0x10, false},
+		// TC3: handgun, machine gun, shotgun, grenade counts in a row; the selected weapon (0-3) just before them
+		{"NM00012", "tc3_2p", 0x379da8, 0x187c434, 0x187c2c0, true, 999, 0x10, false, 4, -4},
 	};
 
 	const LoProfile* lo_profile = nullptr;
@@ -1020,6 +1023,7 @@ namespace
 	long long lo_gap = -1, lo_life_since = 0;
 	int lo_p2_ammo = 0, lo_p2_life = 0; // last values reported by the right copy
 	int lo_ammo_off = 0, lo_ammo_logs = 0;
+	u32 lo_ammo_sum = 0;
 	long long lo_ammo_log_at = 0;
 
 	int lo_out_port = 8000, lo_udp_port = 47340;
@@ -1359,31 +1363,33 @@ void LinkOutputs_Tick()
 		}
 	}
 
-	// Ammo. ammo1 is the counter the game shows; ammo2 sits in the player's data. The parent
-	// emulator only trusted the value while both were equal, which is only true for the handgun.
-	// For the games with several weapons the shown counter is also accepted when one of the
-	// neighbouring values in the player's data matches it (the selected weapon's own count).
-	const int a = LoRead(profile->ammo1);
+	// Ammo. The parent emulator trusted the count only while two copies of it agreed, which is
+	// only the case for the handgun. Where the layout is known (TC3) the selected weapon's own
+	// count is read directly, so it follows weapon changes and every shot.
+	int a = LoRead(profile->ammo1);
 	int b = LoRead(profile->ammo2);
-	if (profile->jvs && a != b && a >= 0 && a <= profile->maxAmmo)
+	if (profile->weapons > 0)
 	{
-		for (int off = -0x60; off <= 0x60; off += 4)
+		const int sel = LoRead(profile->ammo2 + profile->weapon_sel);
+		bool sane = sel >= 0 && sel < profile->weapons;
+		for (int i = 0; sane && i < profile->weapons; i++)
 		{
-			if (off != 0 && LoRead(profile->ammo2 + off) == a)
-			{
-				b = a;
-				if (off != lo_ammo_off)
-				{
-					lo_ammo_off = off;
-					Console.WriteLn("[Link Outputs] ammo follows the value at %+d from the handgun count (now %d).", off, a);
-				}
-				break;
-			}
+			const int v = LoRead(profile->ammo2 + 4 * i);
+			sane = v >= 0 && v <= profile->maxAmmo;
 		}
-		if (a != b && now >= lo_ammo_log_at && lo_ammo_logs < 40)
+		a = b = sane ? LoRead(profile->ammo2 + 4 * sel) : -1;
+	}
+	else if (profile->jvs && a != b && now >= lo_ammo_log_at && lo_ammo_logs < 80)
+	{
+		// layout not known yet (TC4): note the values around the count whenever they change, so
+		// the weapon layout can be worked out from the log
+		u32 sum = 0;
+		for (int off = -0x20; off <= 0x20; off += 4)
+			sum = sum * 31 + static_cast<u32>(LoRead(profile->ammo2 + off));
+		if (sum != lo_ammo_sum)
 		{
-			// nothing matched: note what is there, so the layout can be worked out from the log
-			lo_ammo_log_at = now + 1500;
+			lo_ammo_sum = sum;
+			lo_ammo_log_at = now + 400;
 			lo_ammo_logs++;
 			std::string row;
 			for (int off = -0x40; off <= 0x40; off += 4)
