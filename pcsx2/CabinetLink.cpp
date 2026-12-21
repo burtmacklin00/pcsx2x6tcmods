@@ -860,3 +860,32 @@ bool CabinetLink_BothReady()
 #endif
 	return ready;
 }
+
+void CabinetLink_StartTogether()
+{
+#ifdef _WIN32
+	const char* role = std::getenv("TC_LINK_ROLE");
+	if (!role || !*role)
+		return;
+	if (const char* on = std::getenv("TC_START_TOGETHER"); on && std::atoi(on) == 0)
+		return;
+	const bool left = (role[0] == 'l' || role[0] == 'L');
+	// One manual-reset event per side; they disappear when both copies have closed.
+	HANDLE mine = CreateEventW(nullptr, TRUE, FALSE, left ? L"Local\\PCSX2x6_TC_Loaded_L" : L"Local\\PCSX2x6_TC_Loaded_R");
+	HANDLE other = CreateEventW(nullptr, TRUE, FALSE, left ? L"Local\\PCSX2x6_TC_Loaded_R" : L"Local\\PCSX2x6_TC_Loaded_L");
+	if (mine)
+		SetEvent(mine);
+	if (!other)
+		return;
+	if (WaitForSingleObject(other, 0) == WAIT_OBJECT_0)
+	{
+		Console.WriteLn(Color_StrongGreen, "[TC Link] The other cabinet was already loaded; starting now.");
+		return;
+	}
+	Console.WriteLn(Color_StrongGreen, "[TC Link] Loaded first; holding for the other cabinet.");
+	const DWORD t0 = GetTickCount();
+	const DWORD res = WaitForSingleObject(other, 10000); // safety limit only
+	Console.WriteLn(Color_StrongGreen, "[TC Link] %s after %u ms.", res == WAIT_OBJECT_0 ? "Other cabinet loaded, starting together" : "Other cabinet did not report in, starting anyway",
+		static_cast<unsigned>(GetTickCount() - t0));
+#endif
+}

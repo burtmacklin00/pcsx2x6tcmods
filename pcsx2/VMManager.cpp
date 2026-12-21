@@ -3224,6 +3224,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 			Console.WriteLn(Color_StrongGreen, "[TC Fast Boot] Back to normal speed after %u frames (%s).",
 				s_tc_fast_boot_frames, tc_loaded ? "game loaded" : "time limit");
 			s_tc_fast_boot_limit = 0;
+			CabinetLink_StartTogether(); // linked copies: wait for the other one so both intros start together
 			g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
 			SetLimiterMode(LimiterModeType::Nominal);
 			SPU2::SetOutputVolume(EmuConfig.SPU2.StandardVolume);

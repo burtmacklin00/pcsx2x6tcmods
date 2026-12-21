@@ -37,3 +37,7 @@ bool CabinetLink_BothReady();
 // never talked to the adapter, the adapter is unplugged and plugged back in.
 void AN986Link_DriverRegistered();
 void AN986Link_FrameTick();
+
+// Called once by each linked copy when its fast boot ends: waits (a few seconds at most)
+// until the other copy has also finished loading, so both games start their intro together.
+void CabinetLink_StartTogether();
