@@ -1232,6 +1232,7 @@ void do_jvs_packet(const u8* input, u8* output) {
 			{
 				p1btn |= PedalKeyBits(0, m_gunMapping);
 				p1btn = AutoLinkApply(p1btn, m_gunMapping);
+				LinkOutputs_Trigger((p1btn & m_gunMapping->p1_trigger) != 0); // for Cobra's charged shot recoil
 			}
 			if (s_lightgun_link_2p)
 				p1btn |= m_gunMapping->link_2p; // test menu reads it as LINK AS : 2 (RIGHT)

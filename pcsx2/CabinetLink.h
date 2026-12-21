@@ -52,3 +52,4 @@ void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value);
 // Boot lockstep: called every frame of the fast boot; holds this copy while it is ahead.
 void CabinetLink_BootSync(u32 frame);
 void CabinetLink_BootSyncDone();
+void LinkOutputs_Trigger(bool down);

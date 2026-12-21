@@ -1023,6 +1023,10 @@ namespace
 	int lo_previous = -1, lo_ammo = 0, lo_life = -1, lo_candidate = -1;
 	long long lo_gap = -1, lo_life_since = 0;
 	int lo_p2_ammo = 0, lo_p2_life = 0; // last values reported by the right copy
+	std::atomic<bool> lo_trigger_down{false};
+	std::atomic<long long> lo_trigger_since{0};
+	std::atomic<unsigned int> lo_charge_shots{0};
+	int lo_charge_ms = 0; // Cobra: trigger held this long, then released = one more shot
 	int lo_ammo_off = 0, lo_ammo_logs = 0;
 	u32 lo_ammo_sum = 0;
 	long long lo_ammo_log_at = 0;
@@ -1181,6 +1185,15 @@ void LinkOutputs_Start(const std::string& game)
 	if (const char* op = std::getenv("TC_OUTPUT_PORT"); op && std::atoi(op) > 0 && std::atoi(op) < 65536)
 		out_port = std::atoi(op);
 
+	lo_charge_ms = 0;
+	lo_charge_shots = 0;
+	if (std::string(lo_profile->id) == "NM00021")
+	{
+		lo_charge_ms = 400;
+		if (const char* c = std::getenv("TC_COBRA_CHARGE_MS"); c && *c)
+			lo_charge_ms = std::clamp(std::atoi(c), 0, 5000);
+	}
+
 	lo_left_addr = {};
 	lo_left_addr.sin_family = AF_INET;
 	lo_left_addr.sin_port = htons(static_cast<u16>(base + 20));
@@ -1209,8 +1222,35 @@ void LinkOutputs_Start(const std::string& game)
 		Console.Warning("[Link Outputs] Port %d is still in use (an emulator that is closing?); trying again every second.", out_port);
 }
 
+// Trigger state of this copy's own gun, from the cabinet's switch poll. Used for Cobra's
+// charged Psycho-shot: hold the trigger, and the shot fires when it is let go. That shot does
+// not use ammo, so the ammo-based recoil misses it; a hold of at least the set time followed
+// by a release counts as one more shot.
+void LinkOutputs_Trigger(bool down)
+{
+	if (!lo_profile || lo_charge_ms <= 0)
+		return;
+	const bool was = lo_trigger_down.exchange(down);
+	if (down && !was)
+		lo_trigger_since = LoNow();
+	else if (!down && was && LoNow() - lo_trigger_since.load() >= lo_charge_ms)
+		++lo_charge_shots;
+}
+
 void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value)
 {
+	if (lo_profile && !lo_profile->jvs && byteIndex < 4)
+	{
+		// Cobra: note what the cabinet's own output lines do, in case one of them is a gun kick
+		static unsigned int last[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+		static int logged = 0;
+		if (last[byteIndex] != value && logged < 60)
+		{
+			logged++;
+			Console.WriteLn("[Link Outputs] cabinet output %u = %02X", byteIndex, value);
+		}
+		last[byteIndex] = value;
+	}
 	if (!lo_profile || !lo_profile->jvs)
 		return;
 	if (byteIndex == 1)
@@ -1310,6 +1350,14 @@ void LinkOutputs_Tick()
 		lo_recoil = true;
 		lo_recoil_end = now + 40;
 	};
+
+	if (lo_charge_shots.exchange(0) > 0)
+	{
+		// Cobra's charged shot, let go: recoil again, but only while this player is in a game
+		const int hp = profile->life ? LoRead(profile->life) : 1;
+		if (hp > 0 && hp <= 99)
+			fire_recoil();
+	}
 
 	if (profile->jvs)
 	{
