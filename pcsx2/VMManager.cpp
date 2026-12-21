@@ -1931,6 +1931,8 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 
 void VMManager::Shutdown(bool save_resume_state)
 {
+	LinkOutputs_Stop();
+
 	// we'll probably already be stopping (this is how Qt calls shutdown),
 	// but just in case, so any of the stuff we call here knows we don't have a valid VM.
 	s_state.store(VMState::Stopping, std::memory_order_release);
@@ -3212,6 +3214,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 {
 	ACSRAM::AutoSaveTick();
 	AN986Link_FrameTick();
+	LinkOutputs_Tick();
 
 	if (s_tc_fast_boot_limit > 0)
 	{

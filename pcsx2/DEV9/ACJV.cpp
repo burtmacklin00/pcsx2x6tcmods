@@ -676,6 +676,8 @@ void ACJV::SetGameId(const std::string& gameid)
 			s_jvs_macros[p][i].active = false;
 	}
 
+	LinkOutputs_Start(gameid); // Hook of the Reaper outputs for the linked 2P copies
+
 	// Select per-game gun mapping, or fall back to default
 	auto it = s_gun_mappings.find(gameid);
 	if (it != s_gun_mappings.end())
@@ -1430,6 +1432,7 @@ void do_jvs_packet(const u8* input, u8* output) {
 			for(int i = 1; i <= bytecount; i++)
 			{
 				u8 gpvalue = (*input++);
+				LinkOutputs_JvsOutput(i, gpvalue);
 				inWorkChecksum += gpvalue;
 				inSize--;
 

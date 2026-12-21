@@ -889,3 +889,388 @@ void CabinetLink_StartTogether()
 		static_cast<unsigned>(GetTickCount() - t0));
 #endif
 }
+
+// ---------------------------------------------------------------------------------------
+// Link outputs (NF): Hook of the Reaper / MAME-style network outputs for the two linked
+// copies. Based on the single-cabinet ArcadeOutputs of the parent emulator, with the same
+// signals, but: the game names end in _2p, the left copy is the only one HOTR talks to
+// (TCP 127.0.0.1:8000), and the right copy hands its events to the left copy over
+// localhost UDP, where they come out as P2_ signals.
+// ---------------------------------------------------------------------------------------
+#ifdef _WIN32
+#include "Memory.h"
+
+namespace
+{
+	struct LoProfile
+	{
+		const char* id;
+		const char* name;
+		u32 ammo1, ammo2, life;
+		bool jvs;
+		int maxAmmo;
+		unsigned int recoilMask;
+		bool impacts;
+	};
+	constexpr LoProfile lo_profiles[] = {
+		{"NM00021", "cobra_2p", 0x59ae98, 0x59c0f0, 0x59bb60, false, 9, 0, false},
+		{"NM00032", "tc4_2p", 0xa46510, 0xa6d9c4, 0xa6d854, true, 999, 0x80, true},
+		{"NM00012", "tc3_2p", 0x379da8, 0x187c434, 0x187c2c0, true, 999, 0x10, false},
+	};
+
+	const LoProfile* lo_profile = nullptr;
+	int lo_role = 0; // 1 = left (talks to HOTR), 2 = right (reports to the left copy)
+	SOCKET lo_listener = INVALID_SOCKET, lo_udp = INVALID_SOCKET;
+	sockaddr_in lo_left_addr = {};
+	std::vector<SOCKET> lo_clients;
+	bool lo_wsa = false;
+
+	std::atomic<unsigned int> lo_jvs_byte1{0}, lo_jvs_byte2{0}, lo_jvs_shots{0};
+	long long lo_impact_since = -1;
+	bool lo_impact_sent = false;
+	bool lo_recoil = false, lo_damage = false, lo_impact = false;
+	long long lo_recoil_end = 0, lo_damage_end = 0, lo_impact_end = 0;
+	int lo_previous = -1, lo_ammo = 0, lo_life = -1, lo_candidate = -1;
+	long long lo_gap = -1, lo_life_since = 0;
+	int lo_p2_ammo = 0, lo_p2_life = 0; // last values reported by the right copy
+
+	long long LoNow()
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	// Left copy: send one "name = value" line to every HOTR connection.
+	void LoEmit(const std::string& name, int value)
+	{
+		const std::string text = name + " = " + std::to_string(value) + "\r";
+		for (auto it = lo_clients.begin(); it != lo_clients.end();)
+		{
+			if (send(*it, text.data(), static_cast<int>(text.size()), 0) != static_cast<int>(text.size()))
+			{
+				closesocket(*it);
+				it = lo_clients.erase(it);
+			}
+			else
+				++it;
+		}
+	}
+
+	// A signal of this copy's own player: P1_ on the left copy, passed to the left copy on the right.
+	void LoLocal(const char* name, int value)
+	{
+		if (lo_role == 1)
+			LoEmit(std::string("P1_") + name, value);
+		else if (lo_udp != INVALID_SOCKET)
+		{
+			const std::string text = std::string(name) + "=" + std::to_string(value);
+			sendto(lo_udp, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(&lo_left_addr), sizeof(lo_left_addr));
+		}
+	}
+
+	int LoRead(u32 offset)
+	{
+		int value;
+		std::memcpy(&value, eeMem->Main + offset, sizeof(value));
+		return value;
+	}
+} // namespace
+
+void LinkOutputs_Stop()
+{
+	if (lo_profile)
+	{
+		LoLocal("CtmRecoil", 0);
+		LoLocal("Damaged", 0);
+		if (lo_profile->impacts)
+			LoLocal("Impact", 0);
+		if (lo_role == 1)
+		{
+			LoEmit("P2_CtmRecoil", 0);
+			LoEmit("P2_Damaged", 0);
+			LoEmit("mame_stop", 1);
+		}
+	}
+	for (SOCKET s : lo_clients)
+		closesocket(s);
+	lo_clients.clear();
+	if (lo_listener != INVALID_SOCKET)
+		closesocket(lo_listener);
+	if (lo_udp != INVALID_SOCKET)
+		closesocket(lo_udp);
+	lo_listener = lo_udp = INVALID_SOCKET;
+	if (lo_wsa)
+		WSACleanup();
+	lo_wsa = false;
+	lo_profile = nullptr;
+	lo_jvs_shots = 0;
+	lo_jvs_byte1 = 0;
+	lo_jvs_byte2 = 0;
+	lo_impact_since = -1;
+	lo_impact_sent = false;
+	lo_recoil = lo_damage = lo_impact = false;
+	lo_previous = -1;
+	lo_ammo = 0;
+	lo_life = -1;
+	lo_candidate = -1;
+	lo_gap = -1;
+	lo_p2_ammo = lo_p2_life = 0;
+}
+
+void LinkOutputs_Start(const std::string& game)
+{
+	if (lo_profile && game == lo_profile->id)
+		return; // already running for this game (settings reloads call this again)
+	LinkOutputs_Stop();
+	const char* role = std::getenv("TC_LINK_ROLE");
+	if (!role || !*role)
+		return; // outputs are only for the two linked copies
+	if (const char* on = std::getenv("TC_OUTPUTS"); on && std::atoi(on) == 0)
+		return;
+	lo_role = (role[0] == 'l' || role[0] == 'L') ? 1 : 2;
+	for (const auto& p : lo_profiles)
+		if (game == p.id)
+		{
+			lo_profile = &p;
+			break;
+		}
+	if (!lo_profile)
+		return;
+
+	WSADATA data;
+	if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+	{
+		lo_profile = nullptr;
+		return;
+	}
+	lo_wsa = true;
+
+	int base = 47320;
+	if (const char* bp = std::getenv("TC_LINK_PORT"); bp && *bp)
+		base = std::atoi(bp);
+	if (base < 1024 || base > 65000)
+		base = 47320;
+	int out_port = 8000;
+	if (const char* op = std::getenv("TC_OUTPUT_PORT"); op && std::atoi(op) > 0 && std::atoi(op) < 65536)
+		out_port = std::atoi(op);
+
+	lo_left_addr = {};
+	lo_left_addr.sin_family = AF_INET;
+	lo_left_addr.sin_port = htons(static_cast<u16>(base + 20));
+	lo_left_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	u_long nonblock = 1;
+
+	lo_udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (lo_udp == INVALID_SOCKET)
+	{
+		LinkOutputs_Stop();
+		return;
+	}
+	ioctlsocket(lo_udp, FIONBIO, &nonblock);
+
+	if (lo_role == 2)
+	{
+		Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s: right cabinet, player 2 events go to the left copy (UDP %d).", lo_profile->name, base + 20);
+		return;
+	}
+
+	if (bind(lo_udp, reinterpret_cast<const sockaddr*>(&lo_left_addr), sizeof(lo_left_addr)) == SOCKET_ERROR)
+		Console.Error("[Link Outputs] Could not open UDP %d; player 2 outputs will be missing.", base + 20);
+
+	lo_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	BOOL exclusive = TRUE;
+	setsockopt(lo_listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+	sockaddr_in addr = {};
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(static_cast<u16>(out_port));
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (lo_listener == INVALID_SOCKET || bind(lo_listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+		listen(lo_listener, 4) == SOCKET_ERROR || ioctlsocket(lo_listener, FIONBIO, &nonblock) == SOCKET_ERROR)
+	{
+		Console.Error("[Link Outputs] Port %d is in use; the game continues without outputs.", out_port);
+		LinkOutputs_Stop();
+		return;
+	}
+	Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (left cabinet = P1, right cabinet = P2).", lo_profile->name, out_port);
+}
+
+void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value)
+{
+	if (!lo_profile || !lo_profile->jvs)
+		return;
+	if (byteIndex == 1)
+	{
+		const auto old = lo_jvs_byte1.exchange(value);
+		const unsigned int mask = lo_profile->recoilMask;
+		if ((value & mask) && !(old & mask))
+			++lo_jvs_shots;
+	}
+	else if (byteIndex == 2)
+		lo_jvs_byte2 = value;
+}
+
+void LinkOutputs_Tick()
+{
+	if (!lo_profile || !eeMem)
+		return;
+	const LoProfile* profile = lo_profile;
+	const long long now = LoNow();
+
+	if (lo_role == 1 && lo_listener != INVALID_SOCKET)
+	{
+		// new HOTR connections (never blocks the emulation thread)
+		for (int n = 0; n < 4; ++n)
+		{
+			SOCKET s = accept(lo_listener, nullptr, nullptr);
+			if (s == INVALID_SOCKET)
+				break;
+			u_long nonblock = 1;
+			BOOL noDelay = TRUE;
+			if (lo_clients.size() >= 4 || ioctlsocket(s, FIONBIO, &nonblock) == SOCKET_ERROR)
+			{
+				closesocket(s);
+				continue;
+			}
+			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+			std::string hello = "mame_stop = 1\rmame_start = " + std::string(profile->name) +
+								"\rP1_CtmRecoil = 0\rP1_Damaged = 0\rP1_Ammo = " + std::to_string(lo_ammo) + "\rP1_Life = " + std::to_string(std::max(0, lo_life)) +
+								"\rP2_CtmRecoil = 0\rP2_Damaged = 0\rP2_Ammo = " + std::to_string(lo_p2_ammo) + "\rP2_Life = " + std::to_string(std::max(0, lo_p2_life)) + "\r";
+			if (profile->impacts)
+				hello += "P1_Impact = 0\rP2_Impact = 0\r";
+			if (send(s, hello.data(), static_cast<int>(hello.size()), 0) == static_cast<int>(hello.size()))
+			{
+				lo_clients.push_back(s);
+				Console.WriteLn(Color_StrongGreen, "[Link Outputs] Hook of the Reaper connected.");
+			}
+			else
+				closesocket(s);
+		}
+		// player 2 events from the right copy
+		for (int n = 0; n < 64; ++n)
+		{
+			char buf[64];
+			const int got = recv(lo_udp, buf, sizeof(buf) - 1, 0);
+			if (got <= 0)
+				break;
+			buf[got] = 0;
+			char* eq = std::strchr(buf, '=');
+			if (!eq)
+				continue;
+			*eq = 0;
+			const int value = std::atoi(eq + 1);
+			if (std::strcmp(buf, "Ammo") == 0)
+				lo_p2_ammo = value;
+			else if (std::strcmp(buf, "Life") == 0)
+				lo_p2_life = value;
+			LoEmit(std::string("P2_") + buf, value);
+		}
+	}
+
+	if (lo_recoil && now >= lo_recoil_end)
+	{
+		LoLocal("CtmRecoil", 0);
+		lo_recoil = false;
+	}
+	if (lo_damage && now >= lo_damage_end)
+	{
+		LoLocal("Damaged", 0);
+		lo_damage = false;
+	}
+	if (lo_impact && now >= lo_impact_end)
+	{
+		LoLocal("Impact", 0);
+		lo_impact = false;
+	}
+
+	const auto fire_recoil = [&]() {
+		if (lo_recoil)
+			LoLocal("CtmRecoil", 0);
+		LoLocal("CtmRecoil", 1);
+		lo_recoil = true;
+		lo_recoil_end = now + 40;
+	};
+
+	if (profile->jvs)
+	{
+		// this cabinet's own gun solenoid output: one recoil per shot of this copy's player
+		if (lo_jvs_shots.exchange(0) > 0)
+			fire_recoil();
+		if (profile->impacts && (lo_jvs_byte2.load() & 0x40))
+		{
+			if (lo_impact_since < 0)
+				lo_impact_since = now;
+			if (!lo_impact_sent && now - lo_impact_since >= 200)
+			{
+				LoLocal("Impact", 1);
+				lo_impact = true;
+				lo_impact_end = now + 200;
+				lo_impact_sent = true;
+			}
+		}
+		else
+		{
+			lo_impact_since = -1;
+			lo_impact_sent = false;
+		}
+	}
+
+	if (profile->life)
+	{
+		const int hp = LoRead(profile->life);
+		if (hp < 0 || hp > 99)
+		{
+			lo_life = -1;
+			lo_candidate = -1;
+		}
+		else if (hp != lo_candidate)
+		{
+			lo_candidate = hp;
+			lo_life_since = now;
+		}
+		else if (now - lo_life_since >= 50 && hp != lo_life)
+		{
+			const bool hit = lo_life > 0 && hp < lo_life;
+			lo_life = hp;
+			LoLocal("Life", hp);
+			if (hit)
+			{
+				if (lo_damage)
+					LoLocal("Damaged", 0);
+				LoLocal("Damaged", 1);
+				lo_damage = true;
+				lo_damage_end = now + 200;
+			}
+		}
+	}
+
+	const int a = LoRead(profile->ammo1), b = LoRead(profile->ammo2);
+	if (a == b && a >= 0 && a <= profile->maxAmmo)
+	{
+		if (lo_gap >= 0)
+		{
+			if (now - lo_gap > 100)
+				lo_previous = -1;
+			lo_gap = -1;
+		}
+		if (a != lo_ammo)
+		{
+			lo_ammo = a;
+			LoLocal("Ammo", lo_ammo);
+		}
+		if (!profile->jvs && lo_previous > 0 && a == lo_previous - 1)
+			fire_recoil();
+		lo_previous = a;
+	}
+	else
+	{
+		if (lo_gap < 0)
+			lo_gap = now;
+		if (a < 0 || a > profile->maxAmmo || b < 0 || b > profile->maxAmmo || now - lo_gap > 100)
+			lo_previous = -1;
+	}
+}
+#else
+void LinkOutputs_Start(const std::string&) {}
+void LinkOutputs_Stop() {}
+void LinkOutputs_Tick() {}
+void LinkOutputs_JvsOutput(unsigned int, unsigned int) {}
+#endif

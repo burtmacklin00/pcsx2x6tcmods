@@ -41,3 +41,10 @@ void AN986Link_FrameTick();
 // Called once by each linked copy when its fast boot ends: waits (a few seconds at most)
 // until the other copy has also finished loading, so both games start their intro together.
 void CabinetLink_StartTogether();
+
+// Hook of the Reaper outputs for the linked copies (game names end in _2p). The left copy
+// serves HOTR on 127.0.0.1:8000; the right copy's events arrive there as P2_ signals.
+void LinkOutputs_Start(const std::string& game);
+void LinkOutputs_Stop();
+void LinkOutputs_Tick();
+void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value);
