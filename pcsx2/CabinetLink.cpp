@@ -882,6 +882,14 @@ void CabinetLink_StartTogether()
 		Console.WriteLn(Color_StrongGreen, "[TC Link] The other cabinet was already loaded; starting now.");
 		return;
 	}
+	if (AN986Link_HasTraffic())
+	{
+		// The game's own link (TC4 / Cobra) is already talking. Freezing this copy here would cut that
+		// link off for as long as the other copy still needs, and the other cabinet then shows this one
+		// as not ready (link play crossed out). Keep running instead.
+		Console.WriteLn(Color_StrongGreen, "[TC Link] Loaded first; game link is live, not pausing.");
+		return;
+	}
 	Console.WriteLn(Color_StrongGreen, "[TC Link] Loaded first; holding for the other cabinet.");
 	const DWORD t0 = GetTickCount();
 	const DWORD res = WaitForSingleObject(other, 30000); // safety limit only

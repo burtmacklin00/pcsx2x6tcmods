@@ -52,6 +52,20 @@ static constexpr an_socket_t AN_BAD_SOCKET = -1;
 static USBDevice* s_an986_dev = nullptr;
 static bool s_an986_vendor_seen = false;
 static bool s_an986_active = false; // the game's driver has loaded
+static std::atomic<bool> s_an986_traffic{false};
+// Log the game's link status byte (first payload byte of its UDP packets) whenever it changes.
+static void AN986LogStatus(const char* dir, const u8* f, size_t len, int& last, int& logged)
+{
+	if (len < 44 || f[12] != 0x08 || f[13] != 0x00 || f[23] != 0x11)
+		return;
+	const int v = f[42];
+	if (v == last || logged >= 400)
+		return;
+	last = v;
+	logged++;
+	Console.WriteLn("[TC4 Link] %s status -> %02x", dir, v);
+}
+static int s_an986_tx_stat = -1, s_an986_rx_stat = -1, s_an986_tx_logged = 0, s_an986_rx_logged = 0;
 static int s_an986_wait = 0;       // frames since then
 static int s_an986_replugs = 0;
 
@@ -389,6 +403,8 @@ namespace usb_an986
 					if (frame >= 14 && s->cable_ok)
 					{
 						s->cable.Send(s->tx.data() + 2, frame);
+						s_an986_traffic.store(true, std::memory_order_relaxed);
+						AN986LogStatus("TX", s->tx.data() + 2, frame, s_an986_tx_stat, s_an986_tx_logged);
 						if (++s->tx_count <= 4 || s->tx_count % 3600 == 0)
 							Console.WriteLn("[TC4 Link] TX frame #%llu (%zu bytes)", static_cast<unsigned long long>(s->tx_count), frame);
 						if (s->tx_count <= 12 || (s->tx_count % 600) == 0)
@@ -435,6 +451,7 @@ namespace usb_an986
 				s->rx.push_back(0x00); // rx status: no errors
 				s->rx.push_back(0x00);
 				s->rx_pos = 0;
+				AN986LogStatus("RX", frame.data(), frame.size(), s_an986_rx_stat, s_an986_rx_logged);
 				if (++s->rx_count <= 4 || s->rx_count % 3600 == 0)
 					Console.WriteLn("[TC4 Link] RX frame #%llu (%zu bytes)", static_cast<unsigned long long>(s->rx_count), frame.size());
 			}
@@ -569,6 +586,11 @@ namespace usb_an986
 		return true;
 	}
 } // namespace usb_an986
+
+bool AN986Link_HasTraffic()
+{
+	return s_an986_traffic.load(std::memory_order_relaxed);
+}
 
 void AN986Link_DriverRegistered()
 {
