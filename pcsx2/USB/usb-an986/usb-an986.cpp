@@ -24,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -390,6 +391,15 @@ namespace usb_an986
 						s->cable.Send(s->tx.data() + 2, frame);
 						if (++s->tx_count <= 4 || s->tx_count % 3600 == 0)
 							Console.WriteLn("[TC4 Link] TX frame #%llu (%zu bytes)", static_cast<unsigned long long>(s->tx_count), frame);
+						if (s->tx_count <= 12 || (s->tx_count % 600) == 0)
+						{
+							// first bytes of the frame: shows which address each cabinet uses
+							char hex[3 * 44 + 1] = {};
+							const size_t n = std::min<size_t>(frame, 44);
+							for (size_t i = 0; i < n; i++)
+								std::snprintf(hex + i * 3, 4, "%02x ", s->tx[2 + i]);
+							Console.WriteLn("[TC4 Link] TX #%llu: %s", static_cast<unsigned long long>(s->tx_count), hex);
+						}
 					}
 					s->tx.clear();
 				}
