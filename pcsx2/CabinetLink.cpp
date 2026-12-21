@@ -1002,7 +1002,8 @@ namespace
 	};
 	constexpr LoProfile lo_profiles[] = {
 		{"NM00021", "cobra_2p", 0x59ae98, 0x59c0f0, 0x59bb60, false, 9, 0, false},
-		{"NM00032", "tc4_2p", 0xa46510, 0xa6d9c4, 0xa6d854, true, 999, 0x80, true},
+		// TC4: the same four counts in a row; the selected weapon (0-3) is 32 bytes after the first
+		{"NM00032", "tc4_2p", 0xa46510, 0xa6d9c4, 0xa6d854, true, 999, 0x80, true, 4, 32},
 		// TC3: handgun, machine gun, shotgun, grenade counts in a row; the selected weapon (0-3) just before them
 		{"NM00012", "tc3_2p", 0x379da8, 0x187c434, 0x187c2c0, true, 999, 0x10, false, 4, -4},
 	};
