@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "CabinetLink.h"
 #include "CDVD/CDVD.h"
 #include "DebugTools/Breakpoints.h"
 #include "Elfheader.h"
@@ -2229,6 +2230,10 @@ static void recRecompile(const u32 startpc)
 
 	if (g_eeloadExec && HWADDR(startpc) == HWADDR(g_eeloadExec))
 		xFastCall((void*)eeloadHook2);
+
+	// TC mods (NF): optional per-game hook at the start of one game routine (0 = none, the normal case)
+	if (g_tc_ee_hook_pc && startpc == g_tc_ee_hook_pc)
+		xFastCall((void*)TcEeHook);
 
 	g_branch = 0;
 

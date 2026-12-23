@@ -677,6 +677,7 @@ void ACJV::SetGameId(const std::string& gameid)
 	}
 
 	LinkOutputs_Start(gameid); // Hook of the Reaper outputs for the linked 2P copies
+	TcLowLatency_GameStart(gameid.c_str());
 
 	// Select per-game gun mapping, or fall back to default
 	auto it = s_gun_mappings.find(gameid);
@@ -1413,6 +1414,7 @@ void do_jvs_packet(const u8* input, u8* output) {
 			}
 			if (pl == 0)
 				TC4LowLatency_NoteSent(posX, posY); // no-op unless the TC4 low latency option is on
+			VnLate_NoteSent(pl, posX, posY); // no-op unless the Vampire Night low latency option is on
 			(*output++) = static_cast<u8>(posX >> 8);
 			(*output++) = static_cast<u8>(posX);
 			(*output++) = static_cast<u8>(posY >> 8);
@@ -1634,5 +1636,21 @@ bool ACJV_LateGunSample(bool* trigger, bool* pedal, bool* offscreen, u16* x, u16
 	}
 	*x = posX;
 	*y = posY;
+	return true;
+}
+
+// Vampire Night: newest trigger and camera position of one gun (same values the JVS replies use).
+bool ACJV_LateGunSampleVN(u32 player, bool* trigger, u16* x, u16* y)
+{
+	if (player >= JVS_PLAYER_COUNT || m_jvsMode != JVS_MODE::LIGHTGUN || !m_gunMapping || m_gunMapping->board != GunBoardModel::CameraVN)
+		return false;
+	UpdateLightgunFromMouse();
+	const u16 b = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
+	const u16 bit = (player == 0) ? m_gunMapping->p1_trigger : m_gunMapping->p2_trigger;
+	if (!bit)
+		return false;
+	*trigger = (b & bit) != 0;
+	*x = s_gunRawX[player];
+	*y = s_gunRawY[player];
 	return true;
 }

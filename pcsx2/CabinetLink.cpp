@@ -993,6 +993,7 @@ void CabinetLink_BootSyncDone() {}
 // ---------------------------------------------------------------------------------------
 #ifdef _WIN32
 #include "Memory.h"
+#include "R5900.h"
 
 namespace
 {
@@ -1761,5 +1762,102 @@ void TC4LowLatency_Tick()
 	{
 		ll_w(0xc1e008 + i * 8, px);
 		ll_w(0xc1e00c + i * 8, py);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// TC mods (NF): optional low latency input for Vampire Night (TC_LOW_LATENCY=1, off by default).
+//
+// Method and game addresses from Vampire Night Recomp by davidptrssvea,
+// https://github.com/davidptrssvea/Vampire-Night-Recomp (patches/ps2recomp.patch, lateGuns):
+// when the game enters its shot routine (0x1a0370, VPN3 Ver.B), give both guns' position and
+// trigger edge their newest values, so a shot does not wait for the JVS round trip.
+// A gun's position is only replaced when the value the game holds is one this emulator sent a
+// moment ago, so nothing is written unless the game's data is in the expected form.
+// ---------------------------------------------------------------------------------------------
+u32 g_tc_ee_hook_pc = 0;
+
+namespace
+{
+	std::mutex vn_hist_mutex;
+	std::array<std::array<std::pair<u16, u16>, 12>, 2> vn_hist{};
+	u32 vn_hist_n[2] = {};
+	u32 vn_calls = 0, vn_applied = 0, vn_unmatched = 0;
+	bool vn_reported = false;
+} // namespace
+
+void TcLowLatency_GameStart(const char* gameid)
+{
+	g_tc_ee_hook_pc = 0;
+	if (!ll_enabled() || !gameid)
+		return;
+	if (std::strcmp(gameid, "NM00003") == 0)
+	{
+		g_tc_ee_hook_pc = 0x1a0370;
+		Console.WriteLn(Color_StrongGreen, "[VN Low Latency] Option is on; waiting for the game's shot routine.");
+	}
+}
+
+void VnLate_NoteSent(u32 player, u16 x, u16 y)
+{
+	if (!g_tc_ee_hook_pc || player >= 2)
+		return;
+	std::lock_guard lock(vn_hist_mutex);
+	vn_hist[player][vn_hist_n[player]++ % vn_hist[player].size()] = {x, y};
+}
+
+void TcEeHook()
+{
+	static bool was[2] = {};
+	if (!eeMem)
+		return;
+	const u32 base = cpuRegs.GPR.n.a0.UL[0];
+	if (base != 0x425dd0 || ll_r(0x1a0370) != 0x27bdff90 || (ll_r(0x3cc264) & 0xFFFF) != 6)
+	{
+		was[0] = was[1] = false;
+		return;
+	}
+	vn_calls++;
+	for (u32 i = 0; i < 2; i++)
+	{
+		bool down = false;
+		u16 x = 0, y = 0;
+		if (eeMem->Main[0x423916 + i * 22] != 1 || !ACJV_LateGunSampleVN(i, &down, &x, &y))
+		{
+			was[i] = false;
+			continue;
+		}
+		const u32 addr = base + 96 * i, sw = 0x3cc784 + 16 * i;
+		u16 cx, cy, edges;
+		std::memcpy(&cx, eeMem->Main + addr, 2);
+		std::memcpy(&cy, eeMem->Main + addr + 2, 2);
+		bool ours = false;
+		{
+			std::lock_guard lock(vn_hist_mutex);
+			const u32 count = std::min<u32>(vn_hist_n[i], static_cast<u32>(vn_hist[i].size()));
+			for (u32 h = 0; h < count && !ours; h++)
+				ours = vn_hist[i][h].first == cx && vn_hist[i][h].second == cy;
+		}
+		if (!ours)
+		{
+			vn_unmatched++;
+			was[i] = down;
+			continue;
+		}
+		std::memcpy(&edges, eeMem->Main + sw, 2);
+		edges = static_cast<u16>((edges & ~0x200u) | ((down && !was[i]) ? 0x200u : 0u));
+		was[i] = down;
+		std::memcpy(eeMem->Main + sw, &edges, 2);
+		std::memcpy(eeMem->Main + addr, &x, 2);
+		std::memcpy(eeMem->Main + addr + 2, &y, 2);
+		vn_applied++;
+	}
+	if (!vn_reported && vn_calls >= 600)
+	{
+		vn_reported = true;
+		if (vn_applied > vn_unmatched * 4)
+			Console.WriteLn(Color_StrongGreen, "[VN Low Latency] On: aim and trigger are sampled late (%u applied, %u skipped).", vn_applied, vn_unmatched);
+		else
+			Console.Warning("[VN Low Latency] The game's gun data is not in the expected form (%u applied, %u skipped); mostly left as the game does it.", vn_applied, vn_unmatched);
 	}
 }
