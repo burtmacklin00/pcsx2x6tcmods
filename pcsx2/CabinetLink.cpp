@@ -1485,3 +1485,172 @@ void LinkOutputs_Stop() {}
 void LinkOutputs_Tick() {}
 void LinkOutputs_JvsOutput(unsigned int, unsigned int) {}
 #endif
+
+// ---------------------------------------------------------------------------------------------
+// TC mods (NF): optional low latency input for Time Crisis 4 (TC_LOW_LATENCY=1, off by default).
+//
+// Method and game addresses from Time Crisis 4 Recomp by davidptrssvea (GPL-3.0),
+// https://github.com/davidptrssvea/Time-Crisis-4-Recomp (system256/tc4-link/campaign_input.h, LateGun):
+// the game copies its pending JVS switches to the gameplay bank once per tick; put the newest
+// trigger, pedal and sensor state there just before that copy, and give the game's four aim samples
+// the current point, so a shot no longer waits for the JVS round trip and the aim average.
+// Only data is written, only during play, and only when the game code matches the known version.
+// ---------------------------------------------------------------------------------------------
+namespace
+{
+	bool ll_enabled()
+	{
+		static const bool on = [] {
+			const char* e = std::getenv("TC_LOW_LATENCY");
+			return e && std::atoi(e) == 1;
+		}();
+		return on;
+	}
+	constexpr u32 LL_RAM = 0x2000000;
+	u32 ll_r(u32 a)
+	{
+		u32 v;
+		std::memcpy(&v, eeMem->Main + a, 4);
+		return v;
+	}
+	void ll_w(u32 a, u32 v) { std::memcpy(eeMem->Main + a, &v, 4); }
+
+	std::mutex ll_hist_mutex;
+	std::array<std::pair<u16, u16>, 16> ll_hist{};
+	u32 ll_hist_n = 0;
+
+	// How the game's aim samples relate to the values our JVS reply sends: 0 same, 1 X mirrored,
+	// 2 Y mirrored, 3 both. Found by comparing the game's own samples with what we sent; until it is
+	// known (-1) the aim samples are left alone.
+	int ll_mode = -1;
+	u32 ll_votes[4] = {};
+	u32 ll_seen = 0;
+	bool ll_aim_gave_up = false;
+
+	u16 ll_tx(int mode, u16 v, bool is_y)
+	{
+		const bool flip = is_y ? (mode & 2) != 0 : (mode & 1) != 0;
+		return flip ? static_cast<u16>(0xFFFF - v) : v;
+	}
+
+	bool ll_playing()
+	{
+		// same test as the recomp: a campaign is running and this section takes shots
+		const u32 cs = ll_r(0x5ACD1C);
+		if (cs < 0x100000 || cs > LL_RAM - 0x227C)
+			return false;
+		if (ll_r(cs + 0x21f0) != 0x282470)
+			return false;
+		const u32 stage = ll_r(cs + 0x2260), area = ll_r(cs + 0x2264), phase = ll_r(cs + 0x2268), part = ll_r(cs + 0x2278);
+		const bool playable = stage >= 1 && stage <= 3 && area <= 3 &&
+			((area == 0 && stage == 1 && phase == 1 && part != 5) ||
+				(area > 0 && (phase == 1 || (stage == 3 && area == 3 && phase == 2))));
+		if (!playable)
+			return false;
+		const bool results = (stage == 1 && area == 0 && phase == 1 && part == 5) ||
+			(stage == 1 && area == 3 && phase == 1 && (part == 14 || part == 15)) ||
+			(stage == 2 && area == 3 && phase == 1 && (part == 23 || part == 24)) ||
+			(stage == 3 && area == 3 && phase == 2 && (part == 36 || part == 37));
+		return !results;
+	}
+} // namespace
+
+void TC4LowLatency_NoteSent(u16 x, u16 y)
+{
+	if (!ll_enabled())
+		return;
+	std::lock_guard lock(ll_hist_mutex);
+	ll_hist[ll_hist_n++ % ll_hist.size()] = {x, y};
+}
+
+void TC4LowLatency_Tick()
+{
+	if (!ll_enabled() || !eeMem)
+		return;
+	static u32 prev_bits = 0;
+	static bool valid = false, said_on = false;
+	bool trigger = false, pedal = false, offscreen = false;
+	u16 x = 0, y = 0;
+	if (!ACJV_LateGunSample(&trigger, &pedal, &offscreen, &x, &y))
+	{
+		valid = false;
+		return;
+	}
+	if (ll_r(0x347010) != 0x8c47e12c || ll_r(0x347014) != 0xaca7e11c || ll_r(0x343234) != 0x8ca40038 ||
+		ll_r(0xc1dfd4) != 1 || !ll_playing())
+	{
+		valid = false;
+		return;
+	}
+	if (!said_on)
+	{
+		said_on = true;
+		Console.WriteLn(Color_StrongGreen, "[TC4 Low Latency] On: game version recognised, trigger and pedal are sampled late.");
+	}
+
+	constexpr u32 mask = 0x0c80;
+	const u32 now = (trigger ? 0x800u : 0u) | (offscreen ? 0x400u : 0u) | (pedal ? 0x80u : 0u);
+	const u32 prev = valid ? prev_bits : (ll_r(0xc1e11c) & mask);
+	auto merge = [&](u32 addr, u32 bits) { ll_w(addr, (ll_r(addr) & ~mask) | bits); };
+	merge(0xc1e128, now & ~prev);
+	merge(0xc1e12c, now);
+	merge(0xc1e130, prev);
+	merge(0xc1e134, prev & ~now);
+	prev_bits = now;
+	valid = true;
+
+	if (offscreen)
+		return;
+
+	if (ll_mode < 0)
+	{
+		if (ll_aim_gave_up)
+			return;
+		// learn the coordinate form from the game's own samples before touching them
+		std::lock_guard lock(ll_hist_mutex);
+		const u32 count = std::min<u32>(ll_hist_n, static_cast<u32>(ll_hist.size()));
+		for (u32 i = 0; i < 4; i++)
+		{
+			const int bx = static_cast<int>(ll_r(0xc1e008 + i * 8)), by = static_cast<int>(ll_r(0xc1e00c + i * 8));
+			for (u32 h = 0; h < count; h++)
+			{
+				const auto [hx, hy] = ll_hist[h];
+				if (hx < 0x400 || hx > 0xFBFF || hy < 0x400 || hy > 0xFBFF)
+					continue;
+				if (std::abs(static_cast<int>(hx) - 0x7FFF) < 0x200 || std::abs(static_cast<int>(hy) - 0x7FFF) < 0x200)
+					continue; // near the centre the mirrored forms look alike
+				for (int m = 0; m < 4; m++)
+					if (std::abs(bx - static_cast<int>(ll_tx(m, hx, false))) <= 1 && std::abs(by - static_cast<int>(ll_tx(m, hy, true))) <= 1)
+						ll_votes[m]++;
+			}
+		}
+		ll_seen++;
+		int best = 0;
+		u32 total = 0;
+		for (int m = 0; m < 4; m++)
+		{
+			total += ll_votes[m];
+			if (ll_votes[m] > ll_votes[best])
+				best = m;
+		}
+		if (ll_votes[best] >= 200 && ll_votes[best] * 10 >= total * 9)
+		{
+			ll_mode = best;
+			Console.WriteLn(Color_StrongGreen, "[TC4 Low Latency] Aim samples matched (form %d); aim is now sampled late too.", best);
+		}
+		else if (ll_seen == 1800)
+		{
+			ll_aim_gave_up = true;
+			Console.Warning("[TC4 Low Latency] Aim samples did not match what was sent (votes %u %u %u %u); aim left as the game does it.",
+				ll_votes[0], ll_votes[1], ll_votes[2], ll_votes[3]);
+		}
+		return;
+	}
+
+	const u32 px = ll_tx(ll_mode, x, false), py = ll_tx(ll_mode, y, true);
+	for (u32 i = 0; i < 4; i++)
+	{
+		ll_w(0xc1e008 + i * 8, px);
+		ll_w(0xc1e00c + i * 8, py);
+	}
+}

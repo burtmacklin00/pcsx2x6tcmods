@@ -1411,6 +1411,8 @@ void do_jvs_packet(const u8* input, u8* output) {
 				if (posX == 0) posX = 1;
 				if (posY == 0) posY = 1;
 			}
+			if (pl == 0)
+				TC4LowLatency_NoteSent(posX, posY); // no-op unless the TC4 low latency option is on
 			(*output++) = static_cast<u8>(posX >> 8);
 			(*output++) = static_cast<u8>(posX);
 			(*output++) = static_cast<u8>(posY >> 8);
@@ -1599,4 +1601,38 @@ void ACJV::UpdateFcaFrame()
 
 	// COIN: FCA-1 coin counter @rdbuf[0xc0]; RRV credits on increase (FUN_0022aa88). Mirror our coin count.
 	rdbuf[0xc0] = (u8)ACJV::coin[0];
+}
+
+// TC mods (NF): newest state of this cabinet's gun for the optional TC4 low latency mode (see CabinetLink.cpp).
+// Read-only with respect to the JVS path: it only refreshes the same aim values the JVS reply uses.
+bool ACJV_LateGunSample(bool* trigger, bool* pedal, bool* offscreen, u16* x, u16* y)
+{
+	if (m_jvsMode != JVS_MODE::LIGHTGUN || !m_gunMapping || m_gunMapping->board != GunBoardModel::SideSwitchTC4)
+		return false;
+	if (AutoLinkActive(nullptr))
+		return false;
+	UpdateLightgunFromMouse();
+	u16 b = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
+	b |= PedalKeyBits(0, m_gunMapping);
+	*trigger = (b & m_gunMapping->p1_trigger) != 0;
+	*pedal = (b & m_gunMapping->pedal) != 0;
+	const bool inside = m_jvsLightgunDX[0] >= 0.0f;
+	*offscreen = !inside;
+	u16 posX = 0, posY = 0;
+	if (inside)
+	{
+		// same arithmetic as the JVS SCREENPOS reply above
+		const float scaleX = (ACJV::CurrentBoardID == MIU_IO_JPN_GUN_EXTENTI) ? 640.0f : 0xFFFF;
+		const float scaleY = (ACJV::CurrentBoardID == MIU_IO_JPN_GUN_EXTENTI) ? 224.0f : 0xFFFF;
+		posX = static_cast<u16>(m_jvsLightgunDX[0] * scaleX);
+		if (ACJV::CurrentBoardID == RAYS_PCB || ACJV::CurrentBoardID == MIU_IO_JPN_GUN_EXTENTI)
+			posY = static_cast<u16>((1.0f - m_jvsLightgunDY[0]) * scaleY);
+		else
+			posY = static_cast<u16>(m_jvsLightgunDY[0] * scaleY);
+		if (posX == 0) posX = 1;
+		if (posY == 0) posY = 1;
+	}
+	*x = posX;
+	*y = posY;
+	return true;
 }

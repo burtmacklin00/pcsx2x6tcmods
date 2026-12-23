@@ -54,3 +54,8 @@ void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value);
 void CabinetLink_BootSync(u32 frame);
 void CabinetLink_BootSyncDone();
 void LinkOutputs_Trigger(bool down);
+
+// Optional TC4 low latency mode (TC_LOW_LATENCY=1). Off by default; does nothing unless enabled.
+void TC4LowLatency_Tick();
+void TC4LowLatency_NoteSent(u16 x, u16 y);
+bool ACJV_LateGunSample(bool* trigger, bool* pedal, bool* offscreen, u16* x, u16* y);
