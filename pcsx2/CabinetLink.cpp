@@ -994,6 +994,9 @@ void CabinetLink_BootSyncDone() {}
 #ifdef _WIN32
 #include "Memory.h"
 #include "R5900.h"
+#include "DEV9/ACCardReader.h"
+#include "common/FileSystem.h"
+#include "common/Path.h"
 
 namespace
 {
@@ -1883,6 +1886,8 @@ namespace
 	const LoProfile* mods_profile = nullptr;
 	bool mods_inf_ammo = false, mods_inf_lives = false, mods_vn_extra = false, mods_pedal_rev = false;
 	int mods_next_vk = 0, mods_chapter = 0;
+	int mods_card_vk = 0; // Cobra: key that puts this cabinet's player card into the card reader
+	std::string mods_card_name;
 	int mods_held[4] = {-1, -1, -1, -1};
 	bool mods_restored[2] = {};
 
@@ -2105,6 +2110,13 @@ void TcMods_GameStart(const char* gameid)
 	mods_vn_extra = mods_env("TC_VN_EXTRA_OUTPUTS") && mg == ModGame::VN;
 	mods_pedal_rev = mods_env("TC_PEDAL_REVERSE") && mg == ModGame::TC4;
 	mods_next_vk = (mg == ModGame::TC4) ? mods_parse_key(std::getenv("TC_NEXT_WEAPON_KEY")) : 0;
+	mods_card_vk = (mg == ModGame::Cobra) ? mods_parse_key(std::getenv("TC_CARD_KEY")) : 0;
+	if (const char* cn = std::getenv("TC_CARD_NAME"); cn && *cn)
+		mods_card_name = cn;
+	else
+		mods_card_name = "Player 1";
+	if (mods_card_vk)
+		Console.WriteLn(Color_StrongGreen, "[TC Mods] Cobra card key is on for card '%s'.", mods_card_name.c_str());
 	const char* role = std::getenv("TC_LINK_ROLE");
 	const char* chap = std::getenv("TC4_CHAPTER");
 	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
@@ -2243,6 +2255,32 @@ void TcMods_Tick()
 			else
 				mods_held[0] = a;
 		}
+	}
+
+	// ---- Cobra: key that inserts this cabinet's Psycho-Gun card ----
+	if (mods_card_vk)
+	{
+		static bool card_was = false;
+		const bool down = (GetAsyncKeyState(mods_card_vk) & 0x8000) != 0;
+		if (down && !card_was)
+		{
+			const ACCardReader::Status st = ACCardReader::GetStatus();
+			if (!st.card_dir.empty())
+			{
+				std::string path = Path::Combine(st.card_dir, mods_card_name + ".card.png");
+				if (!FileSystem::FileExists(path.c_str()))
+					path = Path::Combine(st.card_dir, mods_card_name + ".bin");
+				if (!FileSystem::FileExists(path.c_str()))
+					Console.Warning("[TC Mods] No card named '%s' in %s.", mods_card_name.c_str(), st.card_dir.c_str());
+				else
+				{
+					const std::string paths[1] = {path};
+					if (ACCardReader::InsertCard(0, paths))
+						Console.WriteLn(Color_StrongGreen, "[TC Mods] Card '%s' put into the reader.", mods_card_name.c_str());
+				}
+			}
+		}
+		card_was = down;
 	}
 
 	// ---- Time Crisis 4: next weapon key ----
