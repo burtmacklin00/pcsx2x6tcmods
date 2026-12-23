@@ -61,8 +61,11 @@ void TC4LowLatency_NoteSent(u16 x, u16 y);
 bool ACJV_LateGunSample(bool* trigger, bool* pedal, bool* offscreen, u16* x, u16* y);
 
 // Optional Vampire Night low latency mode: a hook the EE recompiler calls when the game enters one routine.
-extern u32 g_tc_ee_hook_pc;
-void TcEeHook();
+// Entry addresses of game routines the EE recompiler calls a hook for (none in the normal case).
+constexpr u32 TC_EE_HOOK_MAX = 12;
+extern u32 g_tc_ee_hooks[TC_EE_HOOK_MAX];
+extern u32 g_tc_ee_hook_count;
+void* TcEeHookThunk(u32 slot);
 void TcLowLatency_GameStart(const char* gameid);
 void VnLate_NoteSent(u32 player, u16 x, u16 y);
 bool ACJV_LateGunSampleVN(u32 player, bool* trigger, u16* x, u16* y);

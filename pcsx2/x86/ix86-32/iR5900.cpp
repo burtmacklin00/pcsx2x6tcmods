@@ -2232,8 +2232,14 @@ static void recRecompile(const u32 startpc)
 		xFastCall((void*)eeloadHook2);
 
 	// TC mods (NF): optional per-game hook at the start of one game routine (0 = none, the normal case)
-	if (g_tc_ee_hook_pc && startpc == g_tc_ee_hook_pc)
-		xFastCall((void*)TcEeHook);
+	for (u32 tc_i = 0; tc_i < g_tc_ee_hook_count; tc_i++)
+	{
+		if (startpc == g_tc_ee_hooks[tc_i])
+		{
+			xFastCall(TcEeHookThunk(tc_i));
+			break;
+		}
+	}
 
 	g_branch = 0;
 

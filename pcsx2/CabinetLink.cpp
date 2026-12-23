@@ -994,6 +994,7 @@ void CabinetLink_BootSyncDone() {}
 #ifdef _WIN32
 #include "Memory.h"
 #include "R5900.h"
+#include <cmath>
 #include "DEV9/ACCardReader.h"
 #include "common/FileSystem.h"
 #include "common/Path.h"
@@ -1778,7 +1779,17 @@ void TC4LowLatency_Tick()
 // A gun's position is only replaced when the value the game holds is one this emulator sent a
 // moment ago, so nothing is written unless the game's data is in the expected form.
 // ---------------------------------------------------------------------------------------------
-u32 g_tc_ee_hook_pc = 0;
+u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
+u32 g_tc_ee_hook_count = 0;
+static bool vn_late_on = false;
+static void TcEeHookAdd(u32 pc)
+{
+	for (u32 i = 0; i < g_tc_ee_hook_count; i++)
+		if (g_tc_ee_hooks[i] == pc)
+			return;
+	if (g_tc_ee_hook_count < TC_EE_HOOK_MAX)
+		g_tc_ee_hooks[g_tc_ee_hook_count++] = pc;
+}
 
 namespace
 {
@@ -1793,26 +1804,28 @@ void TcMods_GameStart(const char* gameid);
 
 void TcLowLatency_GameStart(const char* gameid)
 {
+	g_tc_ee_hook_count = 0;
+	vn_late_on = false;
 	TcMods_GameStart(gameid);
-	g_tc_ee_hook_pc = 0;
 	if (!ll_enabled() || !gameid)
 		return;
 	if (std::strcmp(gameid, "NM00003") == 0)
 	{
-		g_tc_ee_hook_pc = 0x1a0370;
+		vn_late_on = true;
+		TcEeHookAdd(0x1a0370);
 		Console.WriteLn(Color_StrongGreen, "[VN Low Latency] Option is on; waiting for the game's shot routine.");
 	}
 }
 
 void VnLate_NoteSent(u32 player, u16 x, u16 y)
 {
-	if (!g_tc_ee_hook_pc || player >= 2)
+	if (!vn_late_on || player >= 2)
 		return;
 	std::lock_guard lock(vn_hist_mutex);
 	vn_hist[player][vn_hist_n[player]++ % vn_hist[player].size()] = {x, y};
 }
 
-void TcEeHook()
+static void VnLateHook()
 {
 	static bool was[2] = {};
 	if (!eeMem)
@@ -2082,6 +2095,9 @@ namespace
 	}
 } // namespace
 
+static void TcWide_GameStart();
+static void TcWide_Tick();
+
 void TcMods_GameStart(const char* gameid)
 {
 	mg = ModGame::None;
@@ -2122,6 +2138,7 @@ void TcMods_GameStart(const char* gameid)
 	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
 	if (mods_chapter < 1 || mods_chapter > 10)
 		mods_chapter = 0;
+	TcWide_GameStart();
 	if (mods_inf_ammo || mods_inf_lives || mods_vn_extra || mods_pedal_rev || mods_next_vk || mods_chapter)
 		Console.WriteLn(Color_StrongGreen, "[TC Mods] Options on: %s%s%s%s%s%s", mods_inf_ammo ? "infinite ammo, " : "", mods_inf_lives ? "infinite lives, " : "",
 			mods_vn_extra ? "reload/death outputs, " : "", mods_pedal_rev ? "reverse pedal, " : "", mods_next_vk ? "next weapon key, " : "", mods_chapter ? "chapter select" : "");
@@ -2138,6 +2155,7 @@ void TcMods_Tick()
 {
 	if (mg == ModGame::None || !eeMem)
 		return;
+	TcWide_Tick();
 #ifdef _WIN32
 	const LoProfile* p = mods_profile;
 	const long long now = LoNow();
@@ -2308,4 +2326,347 @@ void TcMods_Tick()
 			tc4_chapter(frame, mods_chapter);
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// TC mods (NF): optional true 16:9 view (TC_WIDE=1, one copy only, off by default). First pass.
+//
+// The 3D camera is widened inside the game, the aim is corrected to match, and the picture is shown
+// as 16:9 while that camera is in use. 2D parts (HUD, menus) are not redrawn: where the picture is
+// 16:9 they are simply stretched. Methods and game addresses from the recomps by davidptrssvea
+// (GPL-3.0): Time Crisis 4 Recomp (system256/arcade-safe-r13/tc4_camera.inl), Vampire Night Recomp
+// (patches/ps2recomp.patch) and Cobra The Arcade Recomp (cobra/cbr_wide.hpp).
+// ---------------------------------------------------------------------------------------------
+namespace
+{
+	bool wide_req = false, wide_active = false;
+	u64 wide_tick = 0, wide_cam_frame = 0;
+	constexpr float wide_k = 0.75f; // 4:3 over 16:9
+
+	float wf(u32 a)
+	{
+		float x;
+		std::memcpy(&x, eeMem->Main + a, 4);
+		return x;
+	}
+	void wwf(u32 a, float x) { std::memcpy(eeMem->Main + a, &x, 4); }
+	bool wnear(float a, float b) { return std::isfinite(a) && std::abs(a - b) < 0.001f * (1.f + std::abs(b)); }
+	bool wram(u32 a, u32 need) { return a >= 0x100000u && a <= LL_RAM - need && !(a & 3u); }
+	void wide_set(bool on, const char* game)
+	{
+		if (wide_active == on)
+			return;
+		wide_active = on;
+		static int said = 0;
+		if (said++ < 40)
+			Console.WriteLn(Color_StrongGreen, "[TC Wide] %s view %s (frame %llu).", game, on ? "16:9" : "4:3", static_cast<unsigned long long>(wide_tick));
+	}
+
+	// ---------------- Time Crisis 4 ----------------
+	constexpr bool tc4_game_view(u32 stage, u32 area, u32 phase) { return (stage && phase == 1) || (stage == 3 && area == 3 && phase == 2); }
+
+	void tc4_wide_hook(u32 pc)
+	{
+		if (!tc4_code_ok())
+			return;
+		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
+		if (pc == 0x26e3d0)
+		{
+			// the game uses f21 (half width) for the shot and the pointer: narrow it once per player update
+			if (src == 0x27c09c && wide_active)
+				fpuRegs.fpr[21].f *= wide_k;
+			return;
+		}
+		if (pc != 0x1a80b0 || src != 0x197a3c)
+			return;
+		constexpr u32 proj = 0xa2d380, clip = 0xa2d680, screen = 0xa2d980;
+		constexpr u32 viewport = 0xa2dc80, lens = 0xa2e280, view = 0xa2e580, visibility = 0xa2d080;
+		const u32 state = ll_r(0x5acd1c);
+		const bool game = state >= 0x100000u && state <= LL_RAM - 0x227cu &&
+			tc4_game_view(ll_r(state + 0x2260), ll_r(state + 0x2264), ll_r(state + 0x2268));
+		const bool valid = wf(proj + 44) == 1.f && wf(viewport + 44) == -1.f && wf(proj + 20) < -0.01f && wf(proj + 20) > -5.f;
+		const bool wide = game && valid;
+		if (wide || (valid && wide_active))
+		{
+			const float h = wf(proj + 20) * (wide ? wide_k : 1.0f);
+			const float focal = -2000.f * h;
+			if (wf(visibility + 44) == 1.f && ll_r(0xa31eb0) == 0x00e00280u)
+				wwf(visibility, h * (2000.f / 640.f));
+			wwf(proj, h);
+			wwf(viewport, focal);
+			wwf(lens, focal);
+			for (u32 i = 0; i < 64; i += 16)
+			{
+				wwf(clip + i, wf(view + i) * h);
+				wwf(screen + i, wf(view + i) * focal + wf(screen + i + 12) * 2048.f);
+			}
+		}
+		wide_cam_frame = wide_tick;
+		wide_set(wide, "Time Crisis 4");
+	}
+
+	// ---------------- Vampire Night ----------------
+	void vn_wide_hook(u32 pc)
+	{
+		if (!vn_code_ok())
+			return;
+		constexpr float s = 1.0f / wide_k;
+		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
+		float& f12 = fpuRegs.fpr[12].f;
+		switch (pc)
+		{
+			case 0x1775C0: // 3D projection, and 2D kept in proportion
+			case 0x178940:
+			case 0x197CB0: // shot ray and sight
+				f12 *= s;
+				break;
+			case 0x17B230:
+				if (src == 0x1B03E4 || src == 0x1B0B00)
+					f12 *= s;
+				break;
+			case 0x193350: // muzzle flash and tracer
+				if (src == 0x1B0890)
+					f12 *= s;
+				break;
+			case 0x17A640:
+				if (src == 0x1B0950)
+				{
+					const u32 point = cpuRegs.GPR.n.a0.UL[0] & 0x1FFFFFFFu;
+					if (point <= LL_RAM - 4)
+						wwf(point, wf(point) * s);
+				}
+				break;
+			case 0x17B0F4: // film bars and fades
+				if ((src >= 0x1ADDD0 && src < 0x1AE410) || src == 0x1AE470)
+					f12 *= s;
+				break;
+			default:
+				break;
+		}
+	}
+
+	// ---------------- Cobra The Arcade ----------------
+	struct CbrWide
+	{
+		u64 fresh = 0, applied = 0;
+		bool armed = false, changed = false;
+	} cbr;
+	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
+	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
+
+	// the recomp sees the score and clock in its renderer; here "in a game" is the player's life value
+	bool cbr_gameplay()
+	{
+		const u32 life = ll_r(0x59bb60);
+		return life >= 1 && life <= 99;
+	}
+
+	void cbr_ring(u32 src, u32 target, u32 sp, u32 arg, u32 arg1, u32 reg16, u32 reg17, u32 slot)
+	{
+		unsigned path;
+		switch (src)
+		{
+			case 0x26B0C8: path = 0; break; // whole, centred cursor quad
+			case 0x26B120: path = 1; break; // four rotated quadrants
+			case 0x25F438: path = 2; break; // target rim and segments
+			case 0x25FD90: path = 3; break; // two strips, settled
+			case 0x25FDE8: path = 4; break;
+			case 0x25FF44: path = 5; break; // two strips, expanding
+			case 0x25FF9C: path = 6; break;
+			default: return;
+		}
+		if (target != (path < 2 ? 0x274230u : 0x25F4B0u))
+			return;
+		if (!(cbr.changed && wide_active) || slot != 0)
+			return;
+		if ((sp & 15u) || !wram(sp, 0x180))
+			return;
+		if (path < 2)
+		{
+			if (arg != sp + 0xB0u || !wram(arg, 0xC0))
+				return;
+			const u32 mode = ll_r(arg + 0xB0), corners = ll_r(arg + 0xB8);
+			if (mode != (path == 0 ? 1u : 0u) || corners != 0x5827B0u + mode * 64u)
+				return;
+			const float cx = wf(arg + 48), cy = wf(arg + 52), w = wf(arg + 96), h = wf(arg + 100);
+			if (w == 0.f && h == 0.f)
+				return;
+			const float u = wf(arg), v = wf(arg + 16);
+			if (!wnear(cx, 1728.f + wf(arg + 80)) || !wnear(cy, 1936.f + wf(arg + 84)) || !(w > 0 && w <= 2048 && h == w) || wf(arg + 32) != 0)
+				return;
+			const float extent = std::sqrt(u * u + v * v);
+			if (!std::isfinite(extent) || std::abs(extent - w) > .02f * w)
+				return;
+			wwf(arg, u * wide_k);
+			wwf(arg + 16, v * wide_k);
+			return;
+		}
+		if (arg != arg1 || (arg & 15u))
+			return;
+		const u32 region = arg & 0xE0000000u;
+		if (region && region != 0x20000000u && region != 0x80000000u && region != 0xA0000000u)
+			return;
+		const u32 point = (arg >= 0x30000000u && arg - 0x30000000u < LL_RAM) ? arg - 0x30000000u : arg - region;
+		if (!wram(point, 16))
+			return;
+		const bool rim = path == 2;
+		if (rim)
+		{
+			if (reg16 != sp + 0x168u || arg != reg17 + 16u)
+				return;
+		}
+		else if (reg17 > 1 || arg != reg16 + ((path == 3 || path == 5) ? 16u : 48u))
+			return;
+		const u32 center = rim ? reg16 : sp + 0xF0u;
+		if (!wram(center, 8))
+			return;
+		const float cx = wf(center), cy = wf(center + 4);
+		const float x = wf(point), y = wf(point + 4), z = wf(point + 8), w = wf(point + 12);
+		if (z != 16777215.f || w != (rim ? 1.f : 2.f))
+			return;
+		if (!(cx >= 100.f && cx <= 4000.f && std::abs(cy) < 8192.f && std::abs(x - cx) <= 512.f && std::abs(y - cy) <= 256.f))
+			return;
+		wwf(point, cx + wide_k * (x - cx));
+	}
+
+	void cbr_wide_hook(u32 target)
+	{
+		if (cpuRegs.GPR.n.gp.UL[0] != 0x5A1EF0u)
+			return;
+		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
+		const u32 sp = cpuRegs.GPR.n.sp.UL[0], arg = cpuRegs.GPR.n.a0.UL[0], arg1 = cpuRegs.GPR.n.a1.UL[0];
+		const u32 reg16 = cpuRegs.GPR.n.s0.UL[0], reg17 = cpuRegs.GPR.n.s1.UL[0], reg20 = cpuRegs.GPR.n.s4.UL[0];
+		const u32 slot = ll_r(cbr_slot);
+		const u64 t = wide_tick;
+		if (target == 0x274230u || target == 0x25F4B0u)
+			return cbr_ring(src, target, sp, arg, arg1, reg16, reg17, slot);
+		if (src == 0x146790 && target == 0x23F1F0)
+		{
+			// a fresh call to the field-of-view builder must come before every edit
+			cbr.fresh = t;
+			cbr.armed = slot == 0 && arg == 0;
+			return;
+		}
+		if (src == 0x1467E4 && target == 0x2380F0)
+		{
+			const float k = wf(cbr_focal);
+			bool valid = cbr.armed && cbr.fresh == t && slot == 0 && arg == sp + 0x30u && wram(arg, 64);
+			valid = valid && ll_r(cbr_desc + 0x30) == 0x00E00280u && ll_r(cbr_desc + 0x34) == 2000 && ll_r(cbr_desc + 0x38) == 1000;
+			valid = valid && (ll_r(cbr_desc + 0x50) & 0xFFFF) == 0 && k > 1.f && k < 10000.f;
+			valid = valid && wf(cbr_lens + 44) == -1.f && wf(cbr_viewport + 44) == -1.f && wf(cbr_proj + 44) == 1.f && wf(cbr_vis + 44) == 1.f;
+			valid = valid && wnear(wf(cbr_lens), k) && wnear(wf(cbr_viewport), k) && wnear(wf(cbr_proj), -k / 2000.f) && wnear(wf(cbr_vis), -k / 640.f);
+			cbr.armed = false;
+			cbr.changed = valid && cbr_gameplay();
+			if (cbr.changed)
+			{
+				for (u32 a : {cbr_lens, cbr_viewport, cbr_proj, cbr_vis})
+					wwf(a, wf(a) * wide_k);
+				cbr.applied = t;
+				wide_cam_frame = t;
+			}
+			wide_set(cbr.changed, "Cobra");
+			return;
+		}
+		if (target != 0x105EA0)
+			return;
+		const u32 off = src == 0x14284C ? 0x30u : src == 0x1428E4 ? 0x40u : (src == 0x1429F8 || src == 0x142C50) ? 0xA0u : 0u;
+		if (!off || slot != 0)
+			return;
+		if (arg1 != sp + off || !wram(arg1, 16) || (arg1 & 15u))
+			return;
+		const float x = wf(arg1), y = wf(arg1 + 4), z = wf(arg1 + 8);
+		if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1.1f || !wnear(z, -2.41421356f))
+			return;
+		if (src == 0x142C50 && !wram(reg20, 0x1C))
+			return;
+		const float base = src == 0x142C50 ? wf(reg20 + 0x14) : x;
+		if (!std::isfinite(base) || std::abs(base) > 1.1f)
+			return;
+		if (cbr.changed && wide_active)
+			wwf(arg1, x + base * (1.f / wide_k - 1.f)); // widen the shot ray to match the camera
+	}
+
+	void TcEeHookRun(u32 slot)
+	{
+		if (slot >= g_tc_ee_hook_count || !eeMem)
+			return;
+		const u32 pc = g_tc_ee_hooks[slot];
+		if (mg == ModGame::VN)
+		{
+			if (pc == 0x1a0370)
+			{
+				if (vn_late_on)
+					VnLateHook();
+			}
+			else if (wide_req)
+				vn_wide_hook(pc);
+		}
+		else if (wide_req && mg == ModGame::TC4)
+			tc4_wide_hook(pc);
+		else if (wide_req && mg == ModGame::Cobra)
+			cbr_wide_hook(pc);
+	}
+#define TC_THUNK(n) void tc_thunk_##n() { TcEeHookRun(n); }
+	TC_THUNK(0) TC_THUNK(1) TC_THUNK(2) TC_THUNK(3) TC_THUNK(4) TC_THUNK(5)
+	TC_THUNK(6) TC_THUNK(7) TC_THUNK(8) TC_THUNK(9) TC_THUNK(10) TC_THUNK(11)
+#undef TC_THUNK
+} // namespace
+
+void* TcEeHookThunk(u32 slot)
+{
+	static void (*const table[TC_EE_HOOK_MAX])() = {tc_thunk_0, tc_thunk_1, tc_thunk_2, tc_thunk_3, tc_thunk_4, tc_thunk_5,
+		tc_thunk_6, tc_thunk_7, tc_thunk_8, tc_thunk_9, tc_thunk_10, tc_thunk_11};
+	return reinterpret_cast<void*>(table[slot < TC_EE_HOOK_MAX ? slot : 0]);
+}
+
+static void TcWide_GameStart()
+{
+	wide_req = wide_active = false;
+	wide_tick = wide_cam_frame = 0;
+	cbr = CbrWide{};
+	const char* role = std::getenv("TC_LINK_ROLE");
+	if ((role && *role) || !mods_env("TC_WIDE"))
+		return; // one copy only: the link versions keep their 4:3 halves
+	if (mg == ModGame::TC4)
+		for (u32 pc : {0x1a80b0u, 0x26e3d0u})
+			TcEeHookAdd(pc);
+	else if (mg == ModGame::VN)
+		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u})
+			TcEeHookAdd(pc);
+	else if (mg == ModGame::Cobra)
+		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u})
+			TcEeHookAdd(pc);
+	else
+		return; // Time Crisis 3: no widescreen camera known
+	wide_req = true;
+	Console.WriteLn(Color_StrongGreen, "[TC Wide] True 16:9 view requested (first pass; HUD and menus are not redrawn).");
+}
+
+static void TcWide_Tick()
+{
+	if (!wide_req)
+		return;
+	wide_tick++;
+	if (mg == ModGame::TC4 && wide_active)
+	{
+		const u32 state = ll_r(0x5acd1c);
+		const bool game = state >= 0x100000u && state <= LL_RAM - 0x227cu && ll_r(state + 0x21f0) == 0x282470 &&
+			tc4_game_view(ll_r(state + 0x2260), ll_r(state + 0x2264), ll_r(state + 0x2268));
+		if (!game || wide_tick > wide_cam_frame + 6)
+			wide_set(false, "Time Crisis 4");
+	}
+	else if (mg == ModGame::Cobra)
+	{
+		// the game can repeat the last field while it pauses camera updates: bridge short gaps only
+		const bool recent = cbr.changed && wide_tick >= cbr.applied && wide_tick - cbr.applied <= 12 && cbr_gameplay();
+		if (wide_tick < cbr.applied || (wide_tick - cbr.applied > 2 && !recent))
+		{
+			cbr.armed = cbr.changed = false;
+			wide_set(false, "Cobra");
+		}
+	}
+	// Vampire Night's whole picture is wide; the other two only while their game camera is
+	const AspectRatioType want = (mg == ModGame::VN || wide_active) ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
+	if (EmuConfig.CurrentAspectRatio != want)
+		EmuConfig.CurrentAspectRatio = want;
 }
