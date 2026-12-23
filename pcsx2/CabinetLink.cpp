@@ -1786,8 +1786,11 @@ namespace
 	bool vn_reported = false;
 } // namespace
 
+void TcMods_GameStart(const char* gameid);
+
 void TcLowLatency_GameStart(const char* gameid)
 {
+	TcMods_GameStart(gameid);
 	g_tc_ee_hook_pc = 0;
 	if (!ll_enabled() || !gameid)
 		return;
@@ -1859,5 +1862,412 @@ void TcEeHook()
 			Console.WriteLn(Color_StrongGreen, "[VN Low Latency] On: aim and trigger are sampled late (%u applied, %u skipped).", vn_applied, vn_unmatched);
 		else
 			Console.Warning("[VN Low Latency] The game's gun data is not in the expected form (%u applied, %u skipped); mostly left as the game does it.", vn_applied, vn_unmatched);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// TC mods (NF): optional extras. Every one is off unless a launcher sets its environment variable.
+//   TC_INF_AMMO=1         ammo does not run out (all four games)
+//   TC_INF_LIVES=1        Vampire Night: lives are topped up
+//   TC_VN_EXTRA_OUTPUTS=1 Vampire Night: P1_/P2_ Reload and Death output pulses
+//   TC_PEDAL_REVERSE=1    Time Crisis 4: press the pedal to hide (during play only)
+//   TC_NEXT_WEAPON_KEY=k  Time Crisis 4: key that selects the next weapon
+//   TC4_CHAPTER=1..10     Time Crisis 4, one copy only: start from this chapter
+// The Time Crisis 4 next-weapon, ammo refill and chapter code and the Vampire Night ammo/lives
+// values follow Time Crisis 4 Recomp and Vampire Night Recomp by davidptrssvea (GPL-3.0).
+// ---------------------------------------------------------------------------------------------
+namespace
+{
+	enum class ModGame { None, TC3, TC4, Cobra, VN };
+	ModGame mg = ModGame::None;
+	const LoProfile* mods_profile = nullptr;
+	bool mods_inf_ammo = false, mods_inf_lives = false, mods_vn_extra = false, mods_pedal_rev = false;
+	int mods_next_vk = 0, mods_chapter = 0;
+	int mods_held[4] = {-1, -1, -1, -1};
+	bool mods_restored[2] = {};
+
+	bool mods_env(const char* name)
+	{
+		const char* e = std::getenv(name);
+		return e && std::atoi(e) == 1;
+	}
+	bool tc4_code_ok()
+	{
+		return ll_r(0x347010) == 0x8c47e12c && ll_r(0x347014) == 0xaca7e11c && ll_r(0x343234) == 0x8ca40038;
+	}
+	bool vn_code_ok() { return ll_r(0x1a0370) == 0x27bdff90; }
+	bool vn_playing() { return (ll_r(0x3cc264) & 0xFFFF) == 6; }
+	bool vn_active(u32 seat) { return eeMem->Main[0x423916 + seat * 22] == 1; }
+
+	// ---- Time Crisis 4 chapter select (solo path of the recomp's tc4chapter) ----
+	struct Tc4Chapter { u32 stage, area, phase, part, group, pair, end; };
+	constexpr Tc4Chapter tc4_chapters[] = {
+		{0x1, 0x1, 0x1, 0x7, 0x12e, 0x72aef, 0x42b174},
+		{0x1, 0x2, 0x1, 0x9, 0x12f, 0x72b07, 0x42b210},
+		{0x1, 0x3, 0x1, 0xc, 0x130, 0x72b29, 0x42b2c8},
+		{0x2, 0x1, 0x1, 0x11, 0x132, 0x72b4b, 0x42b3a8},
+		{0x2, 0x2, 0x1, 0x13, 0x133, 0x72b5d, 0x42b44c},
+		{0x2, 0x3, 0x1, 0x15, 0x134, 0x72b77, 0x42b4f0},
+		{0x3, 0x1, 0x1, 0x1a, 0x136, 0x72b9d, 0x42b5c8},
+		{0x3, 0x2, 0x1, 0x1d, 0x137, 0x72bb9, 0x42b678},
+		{0x3, 0x3, 0x1, 0x20, 0x138, 0x72bdb, 0x42b730},
+		{0x3, 0x3, 0x2, 0x22, 0x138, 0x72bd9, 0x42b788},
+	};
+	constexpr u32 tc4_first_cmd = 0x42b090, tc4_cmd_bytes = 0x42b7a4 - tc4_first_cmd;
+	struct Tc4ChapterSession
+	{
+		u8 original[tc4_cmd_bytes] = {}, startup[tc4_cmd_bytes] = {};
+		u32 active = 0, task = 0, changing = 0;
+		bool available = false, replaced = false;
+	};
+	Tc4ChapterSession tc4_cs;
+
+	void tc4_restore_pair()
+	{
+		for (u32 i = 0; i < 2; ++i)
+		{
+			ll_w(0x42c69c + i * 0x50, 0x72b07 + i);
+			ll_w(0x42c728 + i * 4, 0x72b07 + i);
+		}
+	}
+
+	// Returns 0 = nothing to do here, -2 = prologue still loading, -1 = prologue waiting for a choice,
+	// 1..10 = chapter being played. A request of 1..10 is only acted on at the game's own play barrier.
+	int tc4_chapter(u32 frame, int request)
+	{
+		u8* ram = eeMem->Main;
+		Tc4ChapterSession& session = tc4_cs;
+		const u32 c = ll_r(0x5acd1c);
+		if (c != session.active)
+		{
+			if (session.replaced)
+			{
+				std::memcpy(ram + tc4_first_cmd, session.startup, tc4_cmd_bytes);
+				tc4_restore_pair();
+			}
+			session = Tc4ChapterSession{};
+			session.active = c;
+		}
+		if (c < 0x100000 || c > LL_RAM - 0x2280 || ll_r(c + 0x21f0) != 0x282470)
+			return 0;
+		const u32 stage = ll_r(c + 0x2260), area = ll_r(c + 0x2264), phase = ll_r(c + 0x2268);
+		const bool intro = stage == 1 && area == 0 && phase <= 1 && ll_r(c + 0x2278) <= 4;
+		if (!intro && (stage < 1 || stage > 3 || area < 1 || area > 3 || !(phase == 1 || (stage == 3 && area == 3 && phase == 2))))
+			return 0;
+		const u32 current = phase == 2 ? 10 : (stage - 1) * 3 + area;
+		auto campaign = [&](u32 p) {
+			return p <= LL_RAM - 0x120 && ll_r(p + 8) == 0x57db58 && ll_r(p + 12) == 0x42ad7c && ll_r(p + 32) == p + 36 && (ll_r(p + 0x110) & 0xffff) == 0x128;
+		};
+		if (!session.task || !campaign(session.task))
+		{
+			u32 t = 0xe4b2d0;
+			if (!campaign(t))
+			{
+				if (frame % 30)
+					return 0;
+				for (t = 0xc00000; t < 0x1000000 && !campaign(t); t += 16)
+				{
+				}
+				if (t == 0x1000000)
+					return 0;
+			}
+			if (!session.task)
+			{
+				std::memcpy(session.startup, ram + tc4_first_cmd, tc4_cmd_bytes);
+				std::memcpy(session.original, session.startup, tc4_cmd_bytes);
+				u32 hash = 2166136261u;
+				for (u32 i = 0; i < tc4_cmd_bytes; ++i)
+					hash = (hash ^ session.original[i]) * 16777619u;
+				session.available = hash == 0xe3bdf09bu;
+			}
+			session.task = t;
+		}
+		const u32 t = session.task;
+		if (!session.available)
+			return 0;
+		if (intro)
+		{
+			if (session.changing)
+				return 0;
+			if (phase != 1 || ll_r(c + 0x2278) != 4 || ll_r(t + 16) != 0x42beac || ll_r(t + 36) != 0x42beac ||
+				ll_r(t + 48) != 0x42bd4c || ll_r(t + 44) != 0x42b0d4)
+				return -2;
+			if (request < 1 || request > 10)
+				return -1;
+		}
+		else if (ll_r(t + 16) != 0x42beac || ll_r(t + 36) != 0x42beac || ll_r(t + 48) != 0x42bd4c ||
+				 ll_r(t + 44) != (current == 10 ? 0x42b7b0 : tc4_chapters[current - 1].end + 28))
+			return 0;
+		if (session.changing)
+		{
+			if (current != session.changing || ll_r(c + 0x2278) != tc4_chapters[current - 1].part + 1)
+				return 0;
+			std::memcpy(ram + tc4_first_cmd, session.original, tc4_cmd_bytes);
+			tc4_restore_pair();
+			session.changing = 0;
+			Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] Chapter %u loaded.", current);
+		}
+		if (request < 1 || request > 10)
+			return static_cast<int>(current);
+		const Tc4Chapter& ch = tc4_chapters[request - 1];
+		const u32 sn = ch.stage, an = ch.area, zn = ch.phase;
+		const u32 script[] = {
+			0x40003, 0x186, sn, an, zn,
+			0xf3d, 0x5282d, 0xf3d, 0x5282a,
+			0x59, 0x80000 + ch.group, 0x58 + ((sn - 1) << 16), 0xffff0058,
+			0xf3d, 0x52831, 0x40003, 0x180, sn, an, zn,
+			0xf3d, 0x5282a, 0x20003, 0x94, 0xffffffff};
+		const u32 bytes = sizeof(script) - (zn == 2 ? 0 : 20);
+		const u32 start = (zn == 2 ? 0x42b7a4 : ch.end) - bytes;
+		std::memcpy(ram + tc4_first_cmd, session.original, tc4_cmd_bytes);
+		std::memcpy(ram + start, script, bytes);
+		for (u32 i = 0; i < 2; ++i)
+		{
+			const u32 player = c + 0x280 + 0xf90 * i;
+			ll_w(0x42c69c + i * 0x50, ch.pair + i);
+			ll_w(0x42c728 + i * 4, ch.pair + i);
+			ll_w(player + 0xf78, (ll_r(player + 0xf78) & 0xffff0000) | (0x2b01 + i));
+			ll_w(player + 0xf38, (ll_r(player + 0xf38) & ~0x80060003u) | 0x48000);
+		}
+		ll_w(t + 44, start);
+		ll_w(c + 0x2278, ch.part - 1);
+		session.changing = static_cast<u32>(request);
+		session.replaced = true;
+		Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] Switching from %u to chapter %d.", current, request);
+		return 0;
+	}
+
+	// Time Crisis 4: select the next of the four regular weapons (the recomp's CampaignInput, weapon part).
+	void tc4_next_weapon()
+	{
+		const u32 st = ll_r(0x5ACD1C);
+		if (st < 0x100000 || st > LL_RAM - 0x227C)
+			return;
+		const u32 slot = ll_r(st + 0x1d4), flags = ll_r(st + 0x18c), mode = (flags >> 20) & 15;
+		if (slot >= 4 || ll_r(st + 0x44) == 0 || mode < 1 || mode > 4)
+			return;
+		for (u32 n = 1; n < 4; ++n)
+		{
+			const u32 choice = (slot + n) % 4;
+			if (choice && !ll_r(st + 0x1b4 + choice * 4))
+				continue;
+			ll_w(st + 0x18c, (flags & ~0xf00000u) | ((choice + 1) << 20));
+			ll_w(st + 0x1ac, (ll_r(st + 0x1ac) & ~0x78u) | (choice << 3));
+			ll_w(st + 0x1d4, choice);
+			ll_w(st + 0x1d8, 30);
+			break;
+		}
+	}
+
+	int mods_parse_key(const char* e)
+	{
+		if (!e || !*e)
+			return 0;
+		if (!e[1])
+		{
+			const char ch = e[0];
+			if (ch >= 'a' && ch <= 'z')
+				return ch - 'a' + 'A';
+			if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+				return ch;
+			return 0;
+		}
+		const long v = std::strtol(e, nullptr, 0); // a Windows virtual-key number, e.g. 0x20 for Space
+		return (v > 0 && v < 256) ? static_cast<int>(v) : 0;
+	}
+} // namespace
+
+void TcMods_GameStart(const char* gameid)
+{
+	mg = ModGame::None;
+	mods_profile = nullptr;
+	for (int& h : mods_held)
+		h = -1;
+	if (!gameid)
+		return;
+	if (std::strcmp(gameid, "NM00012") == 0)
+		mg = ModGame::TC3;
+	else if (std::strcmp(gameid, "NM00032") == 0)
+		mg = ModGame::TC4;
+	else if (std::strcmp(gameid, "NM00021") == 0)
+		mg = ModGame::Cobra;
+	else if (std::strcmp(gameid, "NM00003") == 0)
+		mg = ModGame::VN;
+	if (mg == ModGame::None)
+		return;
+#ifdef _WIN32
+	for (const auto& p : lo_profiles)
+		if (std::strcmp(gameid, p.id) == 0)
+			mods_profile = &p;
+#endif
+	mods_inf_ammo = mods_env("TC_INF_AMMO");
+	mods_inf_lives = mods_env("TC_INF_LIVES") && mg == ModGame::VN;
+	mods_vn_extra = mods_env("TC_VN_EXTRA_OUTPUTS") && mg == ModGame::VN;
+	mods_pedal_rev = mods_env("TC_PEDAL_REVERSE") && mg == ModGame::TC4;
+	mods_next_vk = (mg == ModGame::TC4) ? mods_parse_key(std::getenv("TC_NEXT_WEAPON_KEY")) : 0;
+	const char* role = std::getenv("TC_LINK_ROLE");
+	const char* chap = std::getenv("TC4_CHAPTER");
+	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
+	if (mods_chapter < 1 || mods_chapter > 10)
+		mods_chapter = 0;
+	if (mods_inf_ammo || mods_inf_lives || mods_vn_extra || mods_pedal_rev || mods_next_vk || mods_chapter)
+		Console.WriteLn(Color_StrongGreen, "[TC Mods] Options on: %s%s%s%s%s%s", mods_inf_ammo ? "infinite ammo, " : "", mods_inf_lives ? "infinite lives, " : "",
+			mods_vn_extra ? "reload/death outputs, " : "", mods_pedal_rev ? "reverse pedal, " : "", mods_next_vk ? "next weapon key, " : "", mods_chapter ? "chapter select" : "");
+}
+
+bool TcMods_PedalReversed()
+{
+	if (!mods_pedal_rev || !eeMem)
+		return false;
+	return tc4_code_ok() && ll_playing();
+}
+
+void TcMods_Tick()
+{
+	if (mg == ModGame::None || !eeMem)
+		return;
+#ifdef _WIN32
+	const LoProfile* p = mods_profile;
+	const long long now = LoNow();
+
+	// ---- Vampire Night: Reload and Death output pulses ----
+	if (mods_vn_extra && p && p->p2Ammo && lo_profile == p && lo_role == 1)
+	{
+		static int prev_life[2] = {-1, -1}, prev_ammo[2] = {-1, -1};
+		static long long reload_end[2] = {}, death_end[2] = {};
+		const u32 life_at[2] = {p->life, p->p2Life}, ammo_at[2] = {p->ammo1, p->p2Ammo};
+		for (u32 i = 0; i < 2; i++)
+		{
+			const std::string pre = i ? "P2_" : "P1_";
+			if (reload_end[i] && now >= reload_end[i])
+			{
+				LoEmit(pre + "Reload", 0);
+				reload_end[i] = 0;
+			}
+			if (death_end[i] && now >= death_end[i])
+			{
+				LoEmit(pre + "Death", 0);
+				death_end[i] = 0;
+			}
+			const int life = LoRead(life_at[i]), ammo = LoRead(ammo_at[i]);
+			if (life < 0 || life > 99 || ammo < 0 || ammo > p->maxAmmo)
+			{
+				prev_life[i] = prev_ammo[i] = -1;
+				continue;
+			}
+			if (prev_life[i] > 0 && life == 0)
+			{
+				LoEmit(pre + "Death", 1);
+				death_end[i] = now + 100;
+			}
+			if (life > 0 && prev_ammo[i] >= 0 && ammo > prev_ammo[i] && ammo == p->maxAmmo && !mods_restored[i])
+			{
+				LoEmit(pre + "Reload", 1);
+				reload_end[i] = now + 100;
+			}
+			mods_restored[i] = false;
+			prev_life[i] = life;
+			prev_ammo[i] = ammo;
+		}
+	}
+
+	// ---- infinite ammo / lives ----
+	if (mg == ModGame::VN && (mods_inf_ammo || mods_inf_lives) && p && vn_code_ok() && vn_playing())
+	{
+		const u32 life_at[2] = {p->life, p->p2Life}, ammo_at[2] = {p->ammo1, p->p2Ammo};
+		for (u32 i = 0; i < 2; i++)
+		{
+			if (!vn_active(i))
+				continue;
+			const u32 lives = ll_r(life_at[i]), ammo = ll_r(ammo_at[i]);
+			if (mods_inf_lives && lives > 0 && lives < 3)
+				ll_w(life_at[i], 3);
+			if (mods_inf_ammo && lives > 0 && lives <= 99 && ammo < 8)
+			{
+				ll_w(ammo_at[i], 8);
+				mods_restored[i] = true;
+			}
+		}
+	}
+	else if (mg == ModGame::TC4 && mods_inf_ammo && tc4_code_ok() && ll_playing())
+	{
+		// the recomp's practice refill: the four regular weapons, never lowering a larger pickup
+		const u32 st = ll_r(0x5ACD1C);
+		const u32 mode = (ll_r(st + 0x18c) >> 20) & 15;
+		if (mode >= 1 && mode <= 4 && ll_r(st + 0x1d4) < 4 && ll_r(st + 0x44) - 1u < 9)
+		{
+			constexpr u32 stock[] = {9, 150, 30, 3};
+			for (u32 i = 0; i < 4; i++)
+				if (ll_r(st + 0x1b4 + i * 4) < stock[i])
+					ll_w(st + 0x1b4 + i * 4, stock[i]);
+		}
+	}
+	else if (mods_inf_ammo && p && (mg == ModGame::TC3 || mg == ModGame::Cobra))
+	{
+		// no known refill values here: a count simply is not allowed to drop while the player is in a game
+		const int life = p->life ? LoRead(p->life) : 0;
+		const bool alive = life >= 1 && life <= 99;
+		if (p->weapons > 0)
+		{
+			const int sel = LoRead(p->ammo2 + p->weapon_sel);
+			bool sane = alive && sel >= 0 && sel < p->weapons;
+			for (int i = 0; sane && i < p->weapons; i++)
+			{
+				const int v = LoRead(p->ammo2 + 4 * i);
+				sane = v >= 0 && v <= p->maxAmmo;
+			}
+			for (int i = 0; i < p->weapons && i < 4; i++)
+			{
+				if (!sane)
+				{
+					mods_held[i] = -1;
+					continue;
+				}
+				const int v = LoRead(p->ammo2 + 4 * i);
+				if (mods_held[i] >= 0 && v < mods_held[i])
+					ll_w(p->ammo2 + 4 * i, static_cast<u32>(mods_held[i]));
+				else
+					mods_held[i] = v;
+			}
+		}
+		else
+		{
+			const int a = LoRead(p->ammo1), b = LoRead(p->ammo2);
+			if (!alive || a != b || a < 0 || a > p->maxAmmo)
+				mods_held[0] = -1;
+			else if (mods_held[0] >= 0 && a < mods_held[0])
+			{
+				ll_w(p->ammo1, static_cast<u32>(mods_held[0]));
+				ll_w(p->ammo2, static_cast<u32>(mods_held[0]));
+			}
+			else
+				mods_held[0] = a;
+		}
+	}
+
+	// ---- Time Crisis 4: next weapon key ----
+	if (mods_next_vk)
+	{
+		static bool was = false;
+		const bool down = (GetAsyncKeyState(mods_next_vk) & 0x8000) != 0;
+		if (down && !was && tc4_code_ok() && ll_playing())
+			tc4_next_weapon();
+		was = down;
+	}
+#endif
+
+	// ---- Time Crisis 4: start from a chosen chapter (one copy only) ----
+	if (mods_chapter && tc4_code_ok())
+	{
+		static u32 frame = 0;
+		static bool sent = false;
+		const int r = tc4_chapter(++frame, 0);
+		if (r == -2)
+			sent = false;
+		else if (r == -1 && !sent)
+		{
+			sent = true;
+			tc4_chapter(frame, mods_chapter);
+		}
 	}
 }

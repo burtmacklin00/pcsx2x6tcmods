@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include <cstdlib>
 #include "GS.h"
 #include "GS/GSGL.h"
 #include "GSDevice11.h"
@@ -168,6 +169,17 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 	}
 	else
 		Console.Error("D3D11: Failed to obtain adapter name.");
+
+	// TC mods (NF): optional shorter driver frame queue (TC_GFX_QUEUE=1, off by default; single copy only).
+	// Same call Time Crisis 4 Recomp makes for its Low Latency option.
+	if (const char* q = std::getenv("TC_GFX_QUEUE"); q && std::atoi(q) == 1)
+	{
+		wil::com_ptr_nothrow<IDXGIDevice1> pacing;
+		if (m_dev.try_query_to(&pacing) && SUCCEEDED(pacing->SetMaximumFrameLatency(1)))
+			Console.WriteLn("D3D11: short frame queue enabled (maximum frame latency 1)");
+		else
+			Console.Warning("D3D11: could not change maximum frame latency");
+	}
 
 	BOOL allow_tearing_supported = false;
 	hr = m_dxgi_factory->CheckFeatureSupport(

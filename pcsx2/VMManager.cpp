@@ -3216,6 +3216,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 	AN986Link_FrameTick();
 	LinkOutputs_Tick();
 	TC4LowLatency_Tick();
+	TcMods_Tick();
 
 	if (s_tc_fast_boot_limit > 0)
 	{

@@ -1232,6 +1232,8 @@ void do_jvs_packet(const u8* input, u8* output) {
 			if (m_jvsMode == JVS_MODE::LIGHTGUN)
 			{
 				p1btn |= PedalKeyBits(0, m_gunMapping);
+				if (TcMods_PedalReversed())
+					p1btn ^= m_gunMapping->pedal; // optional: press the pedal to hide (off by default)
 				p1btn = AutoLinkApply(p1btn, m_gunMapping);
 				LinkOutputs_Trigger((p1btn & m_gunMapping->p1_trigger) != 0); // for Cobra's charged shot recoil
 			}
@@ -1617,7 +1619,7 @@ bool ACJV_LateGunSample(bool* trigger, bool* pedal, bool* offscreen, u16* x, u16
 	u16 b = m_jvsButtonState[0] | m_jvsMacroButtonState[0];
 	b |= PedalKeyBits(0, m_gunMapping);
 	*trigger = (b & m_gunMapping->p1_trigger) != 0;
-	*pedal = (b & m_gunMapping->pedal) != 0;
+	*pedal = ((b & m_gunMapping->pedal) != 0) != TcMods_PedalReversed();
 	const bool inside = m_jvsLightgunDX[0] >= 0.0f;
 	*offscreen = !inside;
 	u16 posX = 0, posY = 0;
