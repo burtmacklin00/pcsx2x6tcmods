@@ -1007,6 +1007,7 @@ namespace
 		bool impacts;
 		int weapons = 0;      // >0: ammo2 is the first of this many per-weapon counts...
 		int weapon_sel = 0;   // ...and the selected weapon's number is at this offset from ammo2
+		u32 p2Ammo = 0, p2Life = 0; // second player in the same session (Vampire Night); single-copy mode only
 	};
 	constexpr LoProfile lo_profiles[] = {
 		{"NM00021", "cobra_2p", 0x59ae98, 0x59c0f0, 0x59bb60, false, 9, 0, false},
@@ -1014,10 +1015,20 @@ namespace
 		{"NM00032", "tc4_2p", 0xa46510, 0xa6d9c4, 0xa6d854, true, 999, 0x80, true, 4, 32},
 		// TC3: handgun, machine gun, shotgun, grenade counts in a row; the selected weapon (0-3) just before them
 		{"NM00012", "tc3_2p", 0x379da8, 0x187c434, 0x187c2c0, true, 999, 0x10, false, 4, -4},
+		// Vampire Night: both players in one copy (same values as the parent emulator's ArcadeOutputs)
+		{"NM00003", "vnight", 0x3cbbc4, 0x3cbbc4, 0x3cbbb0, false, 8, 0, false, 0, 0, 0x3cbe78, 0x3cbe64},
 	};
 
 	const LoProfile* lo_profile = nullptr;
 	int lo_role = 0; // 1 = left (talks to HOTR), 2 = right (reports to the left copy)
+	bool lo_single = false; // one copy on its own (TC_OUTPUTS_SINGLE=1): original game names, no second cabinet
+	std::string lo_name;
+	struct LoSecond
+	{
+		int ammo = 0, previous = -1, life = -1, candidate = -1;
+		long long lifeSince = 0, recoilEnd = 0, damageEnd = 0;
+		bool recoil = false, damage = false;
+	} lo_p2;
 	SOCKET lo_listener = INVALID_SOCKET, lo_udp = INVALID_SOCKET;
 	sockaddr_in lo_left_addr = {};
 	std::vector<SOCKET> lo_clients;
@@ -1123,8 +1134,11 @@ void LinkOutputs_Stop()
 			LoLocal("Impact", 0);
 		if (lo_role == 1)
 		{
-			LoEmit("P2_CtmRecoil", 0);
-			LoEmit("P2_Damaged", 0);
+			if (!lo_single || lo_profile->p2Ammo)
+			{
+				LoEmit("P2_CtmRecoil", 0);
+				LoEmit("P2_Damaged", 0);
+			}
 			LoEmit("mame_stop", 1);
 		}
 	}
@@ -1154,6 +1168,8 @@ void LinkOutputs_Stop()
 	lo_candidate = -1;
 	lo_gap = -1;
 	lo_p2_ammo = lo_p2_life = 0;
+	lo_p2 = LoSecond{};
+	lo_single = false;
 }
 
 void LinkOutputs_Start(const std::string& game)
@@ -1162,19 +1178,26 @@ void LinkOutputs_Start(const std::string& game)
 		return; // already running for this game (settings reloads call this again)
 	LinkOutputs_Stop();
 	const char* role = std::getenv("TC_LINK_ROLE");
-	if (!role || !*role)
-		return; // outputs are only for the two linked copies
+	const bool has_role = role && *role;
+	const char* single_env = std::getenv("TC_OUTPUTS_SINGLE");
+	const bool single = !has_role && single_env && std::atoi(single_env) == 1;
+	if (!has_role && !single)
+		return; // outputs are only for the two linked copies, or one copy started by a single player launcher
 	if (const char* on = std::getenv("TC_OUTPUTS"); on && std::atoi(on) == 0)
 		return;
-	lo_role = (role[0] == 'l' || role[0] == 'L') ? 1 : 2;
+	lo_role = single ? 1 : ((role[0] == 'l' || role[0] == 'L') ? 1 : 2);
 	for (const auto& p : lo_profiles)
-		if (game == p.id)
+		if (game == p.id && (single || !p.p2Ammo))
 		{
 			lo_profile = &p;
 			break;
 		}
 	if (!lo_profile)
 		return;
+	lo_single = single;
+	lo_name = lo_profile->name;
+	if (single && lo_name.size() > 3 && lo_name.compare(lo_name.size() - 3, 3, "_2p") == 0)
+		lo_name.resize(lo_name.size() - 3); // single player: the original game name, so the normal HOTR files match
 
 	WSADATA data;
 	if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
@@ -1207,6 +1230,18 @@ void LinkOutputs_Start(const std::string& game)
 	lo_left_addr.sin_port = htons(static_cast<u16>(base + 20));
 	lo_left_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	u_long nonblock = 1;
+
+	if (lo_single)
+	{
+		// one copy: no second cabinet to listen for
+		lo_udp_bound = true;
+		lo_out_port = out_port;
+		if (LoOpenLeft())
+			Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (single copy).", lo_name.c_str(), out_port);
+		else
+			Console.Warning("[Link Outputs] Port %d is still in use (an emulator that is closing?); trying again every second.", out_port);
+		return;
+	}
 
 	lo_udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (lo_udp == INVALID_SOCKET)
@@ -1283,7 +1318,7 @@ void LinkOutputs_Tick()
 	{
 		lo_retry_at = now + 1000;
 		if (LoOpenLeft())
-			Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (opened on a later try).", profile->name, lo_out_port);
+			Console.WriteLn(Color_StrongGreen, "[Link Outputs] %s on 127.0.0.1:%d (opened on a later try).", lo_name.c_str(), lo_out_port);
 	}
 	if (lo_role == 1 && lo_listener != INVALID_SOCKET)
 	{
@@ -1301,11 +1336,14 @@ void LinkOutputs_Tick()
 				continue;
 			}
 			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
-			std::string hello = "mame_stop = 1\rmame_start = " + std::string(profile->name) +
-								"\rP1_CtmRecoil = 0\rP1_Damaged = 0\rP1_Ammo = " + std::to_string(lo_ammo) + "\rP1_Life = " + std::to_string(std::max(0, lo_life)) +
-								"\rP2_CtmRecoil = 0\rP2_Damaged = 0\rP2_Ammo = " + std::to_string(lo_p2_ammo) + "\rP2_Life = " + std::to_string(std::max(0, lo_p2_life)) + "\r";
+			std::string hello = "mame_stop = 1\rmame_start = " + lo_name +
+								"\rP1_CtmRecoil = 0\rP1_Damaged = 0\rP1_Ammo = " + std::to_string(lo_ammo) + "\rP1_Life = " + std::to_string(std::max(0, lo_life)) + "\r";
+			if (!lo_single)
+				hello += "P2_CtmRecoil = 0\rP2_Damaged = 0\rP2_Ammo = " + std::to_string(lo_p2_ammo) + "\rP2_Life = " + std::to_string(std::max(0, lo_p2_life)) + "\r";
+			else if (profile->p2Ammo)
+				hello += "P2_CtmRecoil = 0\rP2_Damaged = 0\rP2_Ammo = " + std::to_string(lo_p2.ammo) + "\rP2_Life = " + std::to_string(std::max(0, lo_p2.life)) + "\r";
 			if (profile->impacts)
-				hello += "P1_Impact = 0\rP2_Impact = 0\r";
+				hello += lo_single ? "P1_Impact = 0\r" : "P1_Impact = 0\rP2_Impact = 0\r";
 			if (send(s, hello.data(), static_cast<int>(hello.size()), 0) == static_cast<int>(hello.size()))
 			{
 				lo_clients.push_back(s);
@@ -1315,7 +1353,7 @@ void LinkOutputs_Tick()
 				closesocket(s);
 		}
 		// player 2 events from the right copy
-		for (int n = 0; n < 64; ++n)
+		for (int n = 0; n < 64 && lo_udp != INVALID_SOCKET; ++n)
 		{
 			char buf[64];
 			const int got = recv(lo_udp, buf, sizeof(buf) - 1, 0);
@@ -1332,6 +1370,72 @@ void LinkOutputs_Tick()
 			else if (std::strcmp(buf, "Life") == 0)
 				lo_p2_life = value;
 			LoEmit(std::string("P2_") + buf, value);
+		}
+	}
+
+	if (lo_single && profile->p2Ammo)
+	{
+		// second player in the same copy (Vampire Night), as in the parent emulator
+		auto& p2 = lo_p2;
+		if (p2.recoil && now >= p2.recoilEnd)
+		{
+			LoEmit("P2_CtmRecoil", 0);
+			p2.recoil = false;
+		}
+		if (p2.damage && now >= p2.damageEnd)
+		{
+			LoEmit("P2_Damaged", 0);
+			p2.damage = false;
+		}
+		const int hp2 = LoRead(profile->p2Life);
+		if (hp2 < 0 || hp2 > 99)
+		{
+			p2.life = -1;
+			p2.candidate = -1;
+		}
+		else if (hp2 != p2.candidate)
+		{
+			p2.candidate = hp2;
+			p2.lifeSince = now;
+		}
+		else if (now - p2.lifeSince >= 50 && hp2 != p2.life)
+		{
+			const bool hit = p2.life > 0 && hp2 < p2.life;
+			p2.life = hp2;
+			LoEmit("P2_Life", hp2);
+			if (hit)
+			{
+				if (p2.damage)
+					LoEmit("P2_Damaged", 0);
+				LoEmit("P2_Damaged", 1);
+				p2.damage = true;
+				p2.damageEnd = now + 200;
+			}
+		}
+		const int a2 = LoRead(profile->p2Ammo);
+		if (a2 < 0 || a2 > profile->maxAmmo)
+			p2.previous = -1;
+		else
+		{
+			if (a2 != p2.ammo)
+			{
+				p2.ammo = a2;
+				LoEmit("P2_Ammo", a2);
+			}
+			if (hp2 <= 0 || hp2 > 99)
+				p2.previous = -1;
+			else
+			{
+				if (p2.previous > 0 && a2 == p2.previous - 1)
+				{
+					if (p2.recoil)
+						LoEmit("P2_CtmRecoil", 0);
+					LoEmit("P2_CtmRecoil", 1);
+					p2.recoil = true;
+					p2.recoilEnd = now + 40;
+				}
+				p2.previous = a2;
+			}
 		}
 	}
 
@@ -1466,6 +1570,11 @@ void LinkOutputs_Tick()
 		{
 			lo_ammo = a;
 			LoLocal("Ammo", lo_ammo);
+		}
+		if (profile->p2Ammo && (LoRead(profile->life) <= 0 || LoRead(profile->life) > 99))
+		{
+			lo_previous = -1; // Vampire Night: this player is not in the game
+			return;
 		}
 		if (!profile->jvs && lo_previous > 0 && a == lo_previous - 1)
 			fire_recoil();
