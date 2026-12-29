@@ -138,6 +138,15 @@ static u32 FindStoredSlot(const std::string& identity)
 	return InputManager::MAX_POINTER_DEVICES;
 }
 
+// TC mods (NF): the two light gun players are pointers 0 and 1 (the launcher writes their gun IDs to
+// Pointer0Device / Pointer1Device). As in the parent emulator's LightgunHID handling, EVERY mouse
+// interface with a player's ID feeds that player's pointer (some guns show up as two mouse devices,
+// and only one of them sends anything). A pointer whose gun is connected is never given to another device.
+static bool IsLightgunSlot(u32 slot)
+{
+	return slot < 2 && !Host::GetBaseStringSettingValue("RawInput", fmt::format("Pointer{}Device", slot).c_str(), "").empty();
+}
+
 bool RawInputSource::ReloadDevices()
 {
 	// Re-enumerate raw mice. Match new HANDLEs to existing device_paths
@@ -221,8 +230,8 @@ bool RawInputSource::ReloadDevices()
 	// Any remaining entries are newly connected devices.
 	for (const auto& [path, handle] : new_devices)
 	{
-		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES)
-			break;
+		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES && !IsLightgunSlot(FindStoredSlot(GetDeviceIdentity(path))))
+			continue;
 
 		// Saved slot if free (restores assignment after full disconnect/reconnect), else first free.
 		const u32 preferred_slot = FindStoredSlot(GetDeviceIdentity(path));
@@ -232,9 +241,9 @@ bool RawInputSource::ReloadDevices()
 				taken_mask |= (1u << m.pointer_index);
 
 		u32 assigned_slot;
-		if (preferred_slot < InputManager::MAX_POINTER_DEVICES && !(taken_mask & (1u << preferred_slot)))
+		if (preferred_slot < InputManager::MAX_POINTER_DEVICES && (!(taken_mask & (1u << preferred_slot)) || IsLightgunSlot(preferred_slot)))
 		{
-			assigned_slot = preferred_slot;
+			assigned_slot = preferred_slot; // a player's gun always gets its own pointer, shared between its interfaces
 		}
 		else
 		{
@@ -432,8 +441,9 @@ bool RawInputSource::EnumerateRawMice()
 		if (device_path.empty())
 			continue;
 
-		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES)
-			break;
+		// The list is limited, but a player's light gun is never the device that gets left out.
+		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES && !IsLightgunSlot(FindStoredSlot(GetDeviceIdentity(device_path))))
+			continue;
 
 		RawMouseDevice dev;
 		dev.handle = handle;
@@ -458,8 +468,15 @@ void RawInputSource::AssignPointerIndices()
 	for (size_t m = 0; m < m_mice.size(); m++)
 	{
 		const u32 slot = FindStoredSlot(GetDeviceIdentity(m_mice[m].device_path));
-		if (slot >= InputManager::MAX_POINTER_DEVICES || slot_taken[slot])
+		if (slot >= InputManager::MAX_POINTER_DEVICES)
 			continue;
+		if (slot_taken[slot])
+		{
+			// same ID as the device already there: a player's gun may share its pointer, others may not
+			if (!IsLightgunSlot(slot))
+				continue;
+			Console.WriteLn("(RawInput) Player %u gun has another interface; it also feeds pointer %u: %s", slot + 1, slot, m_mice[m].device_path.c_str());
+		}
 		m_mice[m].pointer_index = slot;
 		slot_taken[slot] = true;
 		assigned[m] = true;
@@ -470,12 +487,21 @@ void RawInputSource::AssignPointerIndices()
 	{
 		if (assigned[m])
 			continue;
+		// (a player's pointer whose gun is not connected stays open, so a plain mouse can still be used to test)
 		while (next_free < InputManager::MAX_POINTER_DEVICES && slot_taken[next_free])
 			next_free++;
 		if (next_free >= InputManager::MAX_POINTER_DEVICES)
 			break;
 		m_mice[m].pointer_index = next_free;
 		slot_taken[next_free] = true;
+		assigned[m] = true;
+	}
+
+	// A device that got no pointer is dropped, so it can never act as pointer 0 (Player 1's gun).
+	for (size_t m = m_mice.size(); m-- > 0;)
+	{
+		if (!assigned[m])
+			m_mice.erase(m_mice.begin() + m);
 	}
 
 	// Save the final assignment so ReloadDevices can restore it after disconnect/reconnect.
