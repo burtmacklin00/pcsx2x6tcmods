@@ -144,7 +144,15 @@ static u32 FindStoredSlot(const std::string& identity)
 // and only one of them sends anything). A pointer whose gun is connected is never given to another device.
 static bool IsLightgunSlot(u32 slot)
 {
-	return slot < 2 && !Host::GetBaseStringSettingValue("RawInput", fmt::format("Pointer{}Device", slot).c_str(), "").empty();
+	if (slot >= 2)
+		return false;
+	const std::string p1 = Host::GetBaseStringSettingValue("RawInput", "Pointer0Device", "");
+	const std::string p2 = Host::GetBaseStringSettingValue("RawInput", "Pointer1Device", "");
+	// Two guns with the very same ID cannot be told apart: keep the old one-device-per-pointer
+	// behaviour for them (first gun found is Player 1, the next is Player 2).
+	if (!p1.empty() && p1 == p2)
+		return false;
+	return !(slot == 0 ? p1 : p2).empty();
 }
 
 bool RawInputSource::ReloadDevices()
