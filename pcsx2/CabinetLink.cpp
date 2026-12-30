@@ -2343,6 +2343,12 @@ namespace
 	u64 wide_tick = 0, wide_cam_frame = 0;
 	constexpr float wide_k = 0.75f; // 4:3 over 16:9
 
+	// what the wide-view hooks saw, printed now and then while the view is requested but not on
+	struct WideDiag
+	{
+		u32 calls = 0, badsrc = 0, badgp = 0, arm = 0, apply = 0, fail = 0, shown = 0;
+	} wdiag;
+
 	float wf(u32 a)
 	{
 		float x;
@@ -2377,8 +2383,13 @@ namespace
 				fpuRegs.fpr[21].f *= wide_k;
 			return;
 		}
+		if (pc == 0x1a80b0)
+			wdiag.calls++;
 		if (pc != 0x1a80b0 || src != 0x197a3c)
+		{
+			wdiag.badsrc++;
 			return;
+		}
 		constexpr u32 proj = 0xa2d380, clip = 0xa2d680, screen = 0xa2d980;
 		constexpr u32 viewport = 0xa2dc80, lens = 0xa2e280, view = 0xa2e580, visibility = 0xa2d080;
 		const u32 state = ll_r(0x5acd1c);
@@ -2386,6 +2397,8 @@ namespace
 			tc4_game_view(ll_r(state + 0x2260), ll_r(state + 0x2264), ll_r(state + 0x2268));
 		const bool valid = wf(proj + 44) == 1.f && wf(viewport + 44) == -1.f && wf(proj + 20) < -0.01f && wf(proj + 20) > -5.f;
 		const bool wide = game && valid;
+		wdiag.apply++;
+		wdiag.fail = (game ? 0u : 1u) | (valid ? 0u : 2u);
 		if (wide || (valid && wide_active))
 		{
 			const float h = wf(proj + 20) * (wide ? wide_k : 1.0f);
@@ -2531,8 +2544,12 @@ namespace
 
 	void cbr_wide_hook(u32 target)
 	{
+		wdiag.calls++;
 		if (cpuRegs.GPR.n.gp.UL[0] != 0x5A1EF0u)
+		{
+			wdiag.badgp++;
 			return;
+		}
 		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
 		const u32 sp = cpuRegs.GPR.n.sp.UL[0], arg = cpuRegs.GPR.n.a0.UL[0], arg1 = cpuRegs.GPR.n.a1.UL[0];
 		const u32 reg16 = cpuRegs.GPR.n.s0.UL[0], reg17 = cpuRegs.GPR.n.s1.UL[0], reg20 = cpuRegs.GPR.n.s4.UL[0];
@@ -2545,18 +2562,24 @@ namespace
 			// a fresh call to the field-of-view builder must come before every edit
 			cbr.fresh = t;
 			cbr.armed = slot == 0 && arg == 0;
+			wdiag.arm++;
 			return;
 		}
 		if (src == 0x1467E4 && target == 0x2380F0)
 		{
 			const float k = wf(cbr_focal);
-			bool valid = cbr.armed && cbr.fresh == t && slot == 0 && arg == sp + 0x30u && wram(arg, 64);
-			valid = valid && ll_r(cbr_desc + 0x30) == 0x00E00280u && ll_r(cbr_desc + 0x34) == 2000 && ll_r(cbr_desc + 0x38) == 1000;
-			valid = valid && (ll_r(cbr_desc + 0x50) & 0xFFFF) == 0 && k > 1.f && k < 10000.f;
-			valid = valid && wf(cbr_lens + 44) == -1.f && wf(cbr_viewport + 44) == -1.f && wf(cbr_proj + 44) == 1.f && wf(cbr_vis + 44) == 1.f;
-			valid = valid && wnear(wf(cbr_lens), k) && wnear(wf(cbr_viewport), k) && wnear(wf(cbr_proj), -k / 2000.f) && wnear(wf(cbr_vis), -k / 640.f);
+			const bool c1 = cbr.armed && cbr.fresh == t;
+			const bool c2 = slot == 0 && arg == sp + 0x30u && wram(arg, 64);
+			const bool c3 = ll_r(cbr_desc + 0x30) == 0x00E00280u && ll_r(cbr_desc + 0x34) == 2000 && ll_r(cbr_desc + 0x38) == 1000;
+			const bool c4 = (ll_r(cbr_desc + 0x50) & 0xFFFF) == 0 && k > 1.f && k < 10000.f;
+			const bool c5 = wf(cbr_lens + 44) == -1.f && wf(cbr_viewport + 44) == -1.f && wf(cbr_proj + 44) == 1.f && wf(cbr_vis + 44) == 1.f;
+			const bool c6 = wnear(wf(cbr_lens), k) && wnear(wf(cbr_viewport), k) && wnear(wf(cbr_proj), -k / 2000.f) && wnear(wf(cbr_vis), -k / 640.f);
+			const bool c7 = cbr_gameplay();
+			const bool valid = c1 && c2 && c3 && c4 && c5 && c6;
+			wdiag.apply++;
+			wdiag.fail = (c1 ? 0u : 1u) | (c2 ? 0u : 2u) | (c3 ? 0u : 4u) | (c4 ? 0u : 8u) | (c5 ? 0u : 16u) | (c6 ? 0u : 32u) | (c7 ? 0u : 64u);
 			cbr.armed = false;
-			cbr.changed = valid && cbr_gameplay();
+			cbr.changed = valid && c7;
 			if (cbr.changed)
 			{
 				for (u32 a : {cbr_lens, cbr_viewport, cbr_proj, cbr_vis})
@@ -2624,6 +2647,7 @@ static void TcWide_GameStart()
 	wide_req = wide_active = false;
 	wide_tick = wide_cam_frame = 0;
 	cbr = CbrWide{};
+	wdiag = WideDiag{};
 	const char* role = std::getenv("TC_LINK_ROLE");
 	if ((role && *role) || !mods_env("TC_WIDE"))
 		return; // one copy only: the link versions keep their 4:3 halves
@@ -2647,6 +2671,26 @@ static void TcWide_Tick()
 	if (!wide_req)
 		return;
 	wide_tick++;
+	// first-pass check-up: every 5 seconds while the wide view is asked for but not showing (TC4, Cobra)
+	if (mg != ModGame::VN && !wide_active && wdiag.shown < 24 && (wide_tick % 300) == 0)
+	{
+		wdiag.shown++;
+		if (mg == ModGame::Cobra)
+			Console.WriteLn("[TC Wide] check (Cobra): hooks=%u calls=%u gp_other=%u builder=%u camera=%u failed=0x%02X life=%u slot=%u focal=%.3f desc=%08X/%u/%u/%04X lens=%.3f/%.1f view=%.3f/%.1f proj=%.5f/%.1f vis=%.5f/%.1f",
+				g_tc_ee_hook_count, wdiag.calls, wdiag.badgp, wdiag.arm, wdiag.apply, wdiag.fail, ll_r(0x59bb60), ll_r(cbr_slot), wf(cbr_focal),
+				ll_r(cbr_desc + 0x30), ll_r(cbr_desc + 0x34), ll_r(cbr_desc + 0x38), ll_r(cbr_desc + 0x50) & 0xFFFF,
+				wf(cbr_lens), wf(cbr_lens + 44), wf(cbr_viewport), wf(cbr_viewport + 44), wf(cbr_proj), wf(cbr_proj + 44), wf(cbr_vis), wf(cbr_vis + 44));
+		else
+		{
+			const u32 st = ll_r(0x5acd1c);
+			const bool ok = st >= 0x100000u && st <= LL_RAM - 0x227cu;
+			Console.WriteLn("[TC Wide] check (TC4): hooks=%u code_ok=%d calls=%u other_caller=%u camera=%u failed=0x%02X state=%08X stage=%u area=%u phase=%u proj20=%.4f proj44=%.1f view44=%.1f",
+				g_tc_ee_hook_count, tc4_code_ok() ? 1 : 0, wdiag.calls, wdiag.badsrc, wdiag.apply, wdiag.fail, st,
+				ok ? ll_r(st + 0x2260) : 0, ok ? ll_r(st + 0x2264) : 0, ok ? ll_r(st + 0x2268) : 0,
+				wf(0xa2d380 + 20), wf(0xa2d380 + 44), wf(0xa2dc80 + 44));
+		}
+		wdiag.calls = wdiag.badsrc = wdiag.badgp = wdiag.arm = wdiag.apply = 0;
+	}
 	if (mg == ModGame::TC4 && wide_active)
 	{
 		const u32 state = ll_r(0x5acd1c);
