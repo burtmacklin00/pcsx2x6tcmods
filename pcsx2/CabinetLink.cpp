@@ -2608,6 +2608,8 @@ namespace
 		return life >= 1 && life <= 99;
 	}
 
+	u32 cbr_ring_n[7] = {}, cbr_ring_skip = 0; // check-up: narrowed pieces per path; trial: paths left alone
+	float cbr_ring_last[7][4] = {};
 	void cbr_ring(u32 src, u32 target, u32 sp, u32 arg, u32 arg1, u32 reg16, u32 reg17, u32 slot)
 	{
 		unsigned path;
@@ -2644,6 +2646,10 @@ namespace
 			const float extent = std::sqrt(u * u + v * v);
 			if (!std::isfinite(extent) || std::abs(extent - w) > .02f * w)
 				return;
+			cbr_ring_n[path]++;
+			cbr_ring_last[path][0] = cx; cbr_ring_last[path][1] = cy; cbr_ring_last[path][2] = u; cbr_ring_last[path][3] = v;
+			if (cbr_ring_skip & 1u)
+				return;
 			wwf(arg, u * wide_k);
 			wwf(arg + 16, v * wide_k);
 			return;
@@ -2672,6 +2678,10 @@ namespace
 		if (z != 16777215.f || w != (rim ? 1.f : 2.f))
 			return;
 		if (!(cx >= 100.f && cx <= 4000.f && std::abs(cy) < 8192.f && std::abs(x - cx) <= 512.f && std::abs(y - cy) <= 256.f))
+			return;
+		cbr_ring_n[path]++;
+		cbr_ring_last[path][0] = cx; cbr_ring_last[path][1] = cy; cbr_ring_last[path][2] = x; cbr_ring_last[path][3] = y;
+		if (cbr_ring_skip & 2u)
 			return;
 		wwf(point, cx + wide_k * (x - cx));
 	}
@@ -2840,6 +2850,10 @@ static void TcWide_GameStart()
 	vn_aim_k = wide_envf("TC_WIDE_AIM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_hud_k = wide_envf("TC_WIDE_HUD", (1.0f - wide_k) * 0.5f, -1.0f, 1.0f);
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
+	{
+		const char* t = std::getenv("TC_WIDE_TEST");
+		cbr_ring_skip = (t && *t) ? static_cast<u32>(std::atoi(t)) & 3u : 0u;
+	}
 	if (mg == ModGame::Cobra)
 		Console.WriteLn("[TC Wide] Cobra trial values: aim=%.4f focal_follows_camera=%d", vn_aim_k, cbr_scale_k ? 1 : 0);
 	wide_req = true;
@@ -2882,6 +2896,12 @@ static void TcWide_Tick()
 					wf(a), wf(a + 4), wf(a + 8), wf(a + 12), wf(a + 16), wf(a + 20), wf(a + 24), wf(a + 28),
 					wf(a + 32), wf(a + 36), wf(a + 40), wf(a + 44), wf(a + 48), wf(a + 52), wf(a + 56), wf(a + 60));
 		}
+		Console.WriteLn("[TC Wide] check (Cobra shapes): cursor=%u/%u rim=%u strips=%u/%u/%u/%u skip=%u last cursor c=%.1f,%.1f uv=%.2f,%.2f quarter c=%.1f,%.1f uv=%.2f,%.2f rim c=%.1f,%.1f p=%.1f,%.1f",
+			cbr_ring_n[0], cbr_ring_n[1], cbr_ring_n[2], cbr_ring_n[3], cbr_ring_n[4], cbr_ring_n[5], cbr_ring_n[6], cbr_ring_skip,
+			cbr_ring_last[0][0], cbr_ring_last[0][1], cbr_ring_last[0][2], cbr_ring_last[0][3], cbr_ring_last[1][0], cbr_ring_last[1][1], cbr_ring_last[1][2], cbr_ring_last[1][3],
+			cbr_ring_last[2][0], cbr_ring_last[2][1], cbr_ring_last[2][2], cbr_ring_last[2][3]);
+		for (u32& c : cbr_ring_n)
+			c = 0;
 		for (u32& c : cbr_ray)
 			c = 0;
 	}
