@@ -31,6 +31,9 @@ namespace D3D
 	wil::com_ptr_nothrow<IDXGIAdapter1> GetAdapterByName(IDXGIFactory5* factory, const std::string_view name);
 
 	// returns the first adapter in the system
+	// the card Windows rates as high performance, or empty (TC mods)
+	wil::com_ptr_nothrow<IDXGIAdapter1> GetHighPerformanceAdapter(IDXGIFactory5* factory);
+
 	wil::com_ptr_nothrow<IDXGIAdapter1> GetFirstAdapter(IDXGIFactory5* factory);
 
 	// returns the adapter specified in the configuration, or the default

@@ -109,6 +109,14 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		return false;
 
 	wil::com_ptr_nothrow<IDXGIAdapter1> dxgi_adapter = D3D::GetAdapterByName(m_dxgi_factory.get(), GSConfig.Adapter);
+	// TC mods (NF): no card chosen in the settings -> prefer Windows' high-performance card over
+	// whichever card happens to be listed first (built-in graphics on some laptops and desktops).
+	bool auto_picked_adapter = false;
+	if (!dxgi_adapter && (GSConfig.Adapter.empty() || GSConfig.Adapter == GetDefaultAdapter()))
+	{
+		dxgi_adapter = D3D::GetHighPerformanceAdapter(m_dxgi_factory.get());
+		auto_picked_adapter = static_cast<bool>(dxgi_adapter);
+	}
 
 	static constexpr std::array<D3D_FEATURE_LEVEL, 3> requested_feature_levels = {{
 		D3D_FEATURE_LEVEL_11_1,
@@ -123,6 +131,17 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		D3D11CreateDevice(dxgi_adapter.get(), dxgi_adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
 			nullptr, create_flags, requested_feature_levels.data(), static_cast<UINT>(requested_feature_levels.size()),
 			D3D11_SDK_VERSION, temp_dev.put(), &m_feature_level, temp_ctx.put());
+
+	// the automatically chosen card would not start: carry on exactly as before, with the default card
+	if (FAILED(hr) && auto_picked_adapter)
+	{
+		Console.Warning("D3D11: the high-performance graphics card could not be used (0x%08X); using the default card.", static_cast<unsigned>(hr));
+		dxgi_adapter.reset();
+		temp_dev.reset();
+		temp_ctx.reset();
+		hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, create_flags, requested_feature_levels.data(),
+			static_cast<UINT>(requested_feature_levels.size()), D3D11_SDK_VERSION, temp_dev.put(), &m_feature_level, temp_ctx.put());
+	}
 
 	if (FAILED(hr) || !temp_dev.try_query_to(&m_dev) || !temp_ctx.try_query_to(&m_ctx))
 	{

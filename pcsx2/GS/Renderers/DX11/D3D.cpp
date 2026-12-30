@@ -5,6 +5,7 @@
 #include "GS/GSShaderCompileIndicator.h"
 #include "GS/Renderers/Common/GSDevice.h"
 #include "GS/Renderers/DX11/D3D.h"
+#include <dxgi1_6.h>
 #include "GS/GSExtra.h"
 #include "Host.h"
 
@@ -231,6 +232,25 @@ wil::com_ptr_nothrow<IDXGIAdapter1> D3D::GetAdapterByName(IDXGIFactory5* factory
 
 	Console.Warning(fmt::format("Adapter '{}' not found.", name));
 	return {};
+}
+
+// TC mods (NF): Windows' high-performance graphics card (the dedicated GPU on a PC that also has
+// built-in graphics). Empty when Windows cannot say (older Windows 10) or only offers software.
+wil::com_ptr_nothrow<IDXGIAdapter1> D3D::GetHighPerformanceAdapter(IDXGIFactory5* factory)
+{
+	wil::com_ptr_nothrow<IDXGIFactory6> factory6;
+	if (FAILED(factory->QueryInterface(IID_PPV_ARGS(factory6.put()))) || !factory6)
+		return {};
+
+	wil::com_ptr_nothrow<IDXGIAdapter1> best;
+	if (FAILED(factory6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(best.put()))) || !best)
+		return {};
+
+	DXGI_ADAPTER_DESC1 desc = {};
+	if (FAILED(best->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+		return {};
+
+	return best;
 }
 
 wil::com_ptr_nothrow<IDXGIAdapter1> D3D::GetFirstAdapter(IDXGIFactory5* factory)
