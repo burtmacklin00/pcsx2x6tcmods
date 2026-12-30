@@ -2598,6 +2598,39 @@ namespace
 	// check-up: what one shot-ray call was given and what it returned (first 40 only)
 	struct CbrRayLog { u32 site = 0, out = 0, mat = 0; float before = 0, after = 0, y = 0; bool open = false; } cbr_rl;
 	u32 cbr_rl_n = 0;
+	// check-up: after a shot near the side of the picture, look through memory for positions that lie
+	// along the shot as the game was given it (E) and along the shot as it would be on a 4:3 picture (U)
+	float cbr_sc_c[3] = {}, cbr_sc_e[3] = {}, cbr_sc_u[3] = {};
+	u32 cbr_sc_frames = 0, cbr_sc_shots = 0, cbr_sc_frame_no = 0;
+	void cbr_scan()
+	{
+		if (!cbr_sc_frames || !eeMem)
+			return;
+		cbr_sc_frames--;
+		cbr_sc_frame_no++;
+		const u32 end = wlim() - 16u;
+		u32 shown = 0;
+		const u8* m = reinterpret_cast<const u8*>(eeMem->Main);
+		for (u32 a = 0x100000u; a < end && shown < 40; a += 4)
+		{
+			float p[3];
+			std::memcpy(p, m + a, 12);
+			const float vx = p[0] - cbr_sc_c[0], vy = p[1] - cbr_sc_c[1], vz = p[2] - cbr_sc_c[2];
+			const float n2 = vx * vx + vy * vy + vz * vz;
+			if (!(n2 > 1.0f && n2 < 1.0e6f))
+				continue;
+			const float de = vx * cbr_sc_e[0] + vy * cbr_sc_e[1] + vz * cbr_sc_e[2];
+			const float du = vx * cbr_sc_u[0] + vy * cbr_sc_u[1] + vz * cbr_sc_u[2];
+			const bool on_e = de > 0 && de * de > 0.99999f * n2, on_u = du > 0 && du * du > 0.99999f * n2;
+			if (!on_e && !on_u)
+				continue;
+			shown++;
+			const u32 base = a & ~15u;
+			Console.WriteLn("[TC Wide] Cobra find shot=%u frame=%u %s at %08X: %.3f,%.3f,%.3f far=%.2f before: %08X %08X %08X %08X %08X %08X %08X %08X",
+				cbr_sc_shots, cbr_sc_frame_no, on_e ? "E" : "U", a, p[0], p[1], p[2], std::sqrt(n2),
+				ll_r(base - 32), ll_r(base - 28), ll_r(base - 24), ll_r(base - 20), ll_r(base - 16), ll_r(base - 12), ll_r(base - 8), ll_r(base - 4));
+		}
+	}
 	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
 	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
 
@@ -2752,6 +2785,34 @@ namespace
 					wf(cbr_rl.mat), wf(cbr_rl.mat + 4), wf(cbr_rl.mat + 8), wf(cbr_rl.mat + 32), wf(cbr_rl.mat + 36), wf(cbr_rl.mat + 40),
 					wf(cbr_rl.mat + 48), wf(cbr_rl.mat + 52), wf(cbr_rl.mat + 56), cbr.changed ? 1 : 0, wide_active ? 1 : 0);
 			}
+			if (cbr_rl.open && cbr_rl.site == 0x1428E4u && target == 0x1428ECu && std::abs(cbr_rl.before) > 0.6f && cbr_sc_shots < 5 && !cbr_sc_frames &&
+				cbr_rl.after != cbr_rl.before && wram(cbr_rl.out, 16) && wram(cbr_rl.mat, 64))
+			{
+				float e[3], u[3], ne = 0, nu = 0;
+				for (u32 i = 0; i < 3; i++)
+				{
+					e[i] = wf(cbr_rl.out + i * 4);
+					u[i] = e[i] - (cbr_rl.after - cbr_rl.before) * wf(cbr_rl.mat + i * 4);
+					ne += e[i] * e[i];
+					nu += u[i] * u[i];
+					cbr_sc_c[i] = wf(cbr_rl.mat + 48 + i * 4);
+				}
+				if (ne > 0 && nu > 0)
+				{
+					ne = 1.f / std::sqrt(ne);
+					nu = 1.f / std::sqrt(nu);
+					for (u32 i = 0; i < 3; i++)
+					{
+						cbr_sc_e[i] = e[i] * ne;
+						cbr_sc_u[i] = u[i] * nu;
+					}
+					cbr_sc_shots++;
+					cbr_sc_frames = 4;
+					cbr_sc_frame_no = 0;
+					Console.WriteLn("[TC Wide] Cobra find shot=%u gun x=%.4f camera=%.3f,%.3f,%.3f E=%.4f,%.4f,%.4f U=%.4f,%.4f,%.4f", cbr_sc_shots, cbr_rl.before,
+						cbr_sc_c[0], cbr_sc_c[1], cbr_sc_c[2], cbr_sc_e[0], cbr_sc_e[1], cbr_sc_e[2], cbr_sc_u[0], cbr_sc_u[1], cbr_sc_u[2]);
+				}
+			}
 			cbr_rl.open = false;
 			return;
 		}
@@ -2865,6 +2926,8 @@ static void TcWide_Tick()
 	if (!wide_req)
 		return;
 	wide_tick++;
+	if (mg == ModGame::Cobra)
+		cbr_scan();
 	// first-pass check-up for Vampire Night: every 10 seconds, how often each step ran
 	if (mg == ModGame::VN && wdiag.shown < 30 && (wide_tick % 600) == 0)
 	{
