@@ -2675,6 +2675,8 @@ namespace
 		return life >= 1 && life <= 99;
 	}
 
+	u32 cbr_eng_n = 0, cbr_eng_obj = 0;
+	float cbr_eng_v[5] = {};
 	u32 cbr_fx_n[4] = {}, cbr_test = 0;
 	float cbr_fx_w[2] = {};
 	u32 cbr_ring_n[7] = {}, cbr_ring_skip = 0; // check-up: narrowed pieces per path; trial: paths left alone
@@ -2772,6 +2774,22 @@ namespace
 		// Two of the game's effect drawers build their own lens table from the 4:3 lens value instead of
 		// using the camera's tables, so their pictures (the orange shot burst among them) landed in the
 		// wrong place sideways on a wide picture. Give them the wide width so they agree with the camera.
+		// check-up and trial: the effect engine keeps one lens value of its own (TC_WIDE_TEST 32 = narrow it, 64 = widen it)
+		if (target == 0x1C4B90u)
+		{
+			cbr_eng_n++;
+			cbr_eng_obj = arg;
+			for (u32 i = 0; i < 5; i++)
+				cbr_eng_v[i] = fpuRegs.fpr[12 + i].f;
+			if (cbr.changed && wide_active && src == 0x1C18E8u)
+			{
+				if (cbr_test & 32u)
+					fpuRegs.fpr[12].f *= wide_k;
+				else if (cbr_test & 64u)
+					fpuRegs.fpr[12].f /= wide_k;
+			}
+			return;
+		}
 		if (target == 0x247340u)
 		{
 			const bool fx_a = src == 0x1F9114u, fx_b = src == 0x2DEC90u;
@@ -2957,7 +2975,7 @@ static void TcWide_GameStart()
 		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::Cobra)
-		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u, 0x247340u})
+		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u, 0x247340u, 0x1C4B90u})
 			TcEeHookAdd(pc);
 	else
 		return; // Time Crisis 3: no widescreen camera known
@@ -3021,6 +3039,14 @@ static void TcWide_Tick()
 			cbr_ring_last[2][0], cbr_ring_last[2][1], cbr_ring_last[2][2], cbr_ring_last[2][3]);
 		Console.WriteLn("[TC Wide] check (Cobra effects): drawer A seen=%u widened=%u width=%.1f, drawer B seen=%u widened=%u width=%.1f, test=%u",
 			cbr_fx_n[0], cbr_fx_n[2], cbr_fx_w[0], cbr_fx_n[1], cbr_fx_n[3], cbr_fx_w[1], cbr_test);
+		Console.WriteLn("[TC Wide] check (Cobra effect engine): calls=%u object=%08X lens=%.3f values=%.3f,%.3f,%.3f,%.3f", cbr_eng_n, cbr_eng_obj,
+			cbr_eng_v[0], cbr_eng_v[1], cbr_eng_v[2], cbr_eng_v[3], cbr_eng_v[4]);
+		if (cbr_eng_obj && wram(cbr_eng_obj, 0x80))
+			Console.WriteLn("[TC Wide] Cobra effect engine object: %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g",
+				wf(cbr_eng_obj), wf(cbr_eng_obj + 4), wf(cbr_eng_obj + 8), wf(cbr_eng_obj + 12), wf(cbr_eng_obj + 16), wf(cbr_eng_obj + 20), wf(cbr_eng_obj + 24), wf(cbr_eng_obj + 28),
+				wf(cbr_eng_obj + 32), wf(cbr_eng_obj + 36), wf(cbr_eng_obj + 40), wf(cbr_eng_obj + 44), wf(cbr_eng_obj + 48), wf(cbr_eng_obj + 52), wf(cbr_eng_obj + 56), wf(cbr_eng_obj + 60),
+				wf(cbr_eng_obj + 64), wf(cbr_eng_obj + 68), wf(cbr_eng_obj + 72), wf(cbr_eng_obj + 76), wf(cbr_eng_obj + 80), wf(cbr_eng_obj + 84), wf(cbr_eng_obj + 88), wf(cbr_eng_obj + 92));
+		cbr_eng_n = 0;
 		for (u32& c : cbr_fx_n)
 			c = 0;
 		for (u32& c : cbr_ring_n)
