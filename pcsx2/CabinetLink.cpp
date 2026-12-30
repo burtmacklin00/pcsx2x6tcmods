@@ -2255,6 +2255,15 @@ namespace
 	std::atomic<float> gs_dx{-1.f}, gs_dy{-1.f};
 	float gs_lx = -1.f, gs_ly = -1.f;
 
+	std::chrono::steady_clock::time_point gs_t0;
+	bool gs_armed = false;
+	// on-screen messages are switched off in this build's settings, so progress is given by sound
+	void gs_beep(unsigned hz, unsigned ms)
+	{
+#ifdef _WIN32
+		std::thread([hz, ms]() { Beep(hz, ms); }).detach();
+#endif
+	}
 	u32 gs_lim() { return std::max<u32>(LL_RAM, Ps2MemSize::ExposedRam) - 16u; }
 	bool gs_val(const u8* m, u32 a, u8 type, float* out)
 	{
@@ -2287,6 +2296,17 @@ namespace
 	{
 		if (!gs_on || gs_done || !eeMem)
 			return;
+		if (!gs_armed)
+		{
+			// wait until the game is well into play, so the numbers the game uses in a stage are live
+			if (std::chrono::steady_clock::now() - gs_t0 < std::chrono::seconds(75))
+				return;
+			gs_armed = true;
+			gs_still = 0;
+			Console.WriteLn(Color_StrongGreen, "[Gun Scan] ready.");
+			gs_beep(660, 120);
+			return;
+		}
 		const float dx = gs_dx.load(std::memory_order_relaxed), dy = gs_dy.load(std::memory_order_relaxed);
 		const bool same = std::abs(dx - gs_lx) < 0.003f && std::abs(dy - gs_ly) < 0.003f;
 		gs_lx = dx;
@@ -2349,6 +2369,7 @@ namespace
 		}
 		Console.WriteLn(Color_StrongGreen, "[Gun Scan] spot %u of 6 at %.4f across, %.4f down; %zu places still match.", k + 1, dx, dy, gs_c.size());
 		Host::AddKeyedOSDMessage("tc_gun_scan", fmt::format("Gun search: spot {} of 6 recorded", k + 1), 3.0f);
+		gs_beep(gs_n < 6 ? 1000 : 1500, gs_n < 6 ? 90 : 500);
 		if (gs_n < 6)
 			return;
 		gs_done = true;
@@ -2376,6 +2397,8 @@ static void TcGunScan_Start()
 	const char* v = std::getenv("TC_GUN_SCAN");
 	gs_on = v && v[0] == '1';
 	gs_done = false;
+	gs_armed = false;
+	gs_t0 = std::chrono::steady_clock::now();
 	gs_n = 0;
 	gs_still = 0;
 	gs_c.clear();
