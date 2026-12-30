@@ -2513,6 +2513,8 @@ namespace
 		bool armed = false, changed = false;
 	} cbr;
 	u32 cbr_dbg_sp = 0, cbr_dbg_arg = 0;
+	u32 cbr_ray[6] = {}, cbr_ray_sp = 0, cbr_ray_a1 = 0; // shot-ray step: how far each call got (check-up log)
+	float cbr_ray_v[3] = {};
 	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
 	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
 
@@ -2645,21 +2647,34 @@ namespace
 		}
 		if (target != 0x105EA0)
 			return;
+		cbr_ray[0]++;
 		const u32 off = src == 0x14284C ? 0x30u : src == 0x1428E4 ? 0x40u : (src == 0x1429F8 || src == 0x142C50) ? 0xA0u : 0u;
 		if (!off || slot != 0)
 			return;
+		cbr_ray[1]++;
+		cbr_ray_sp = cpuRegs.GPR.n.sp.UL[0];
+		cbr_ray_a1 = cpuRegs.GPR.n.a1.UL[0];
 		if (arg1 != sp + off || !wram(arg1, 16) || (arg1 & 15u))
 			return;
+		cbr_ray[2]++;
 		const float x = wf(arg1), y = wf(arg1 + 4), z = wf(arg1 + 8);
+		cbr_ray_v[0] = x;
+		cbr_ray_v[1] = y;
+		cbr_ray_v[2] = z;
 		if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1.1f || !wnear(z, -2.41421356f))
 			return;
+		cbr_ray[3]++;
 		if (src == 0x142C50 && !wram(reg20, 0x1C))
 			return;
 		const float base = src == 0x142C50 ? wf(reg20 + 0x14) : x;
 		if (!std::isfinite(base) || std::abs(base) > 1.1f)
 			return;
+		cbr_ray[4]++;
 		if (cbr.changed && wide_active)
-			wwf(arg1, x + base * (1.f / wide_k - 1.f)); // widen the shot ray to match the camera
+		{
+			cbr_ray[5]++;
+			wwf(arg1, x + base * (vn_aim_k - 1.f)); // widen the shot ray to match the camera
+		}
 	}
 
 	void TcEeHookRun(u32 slot)
@@ -2740,6 +2755,15 @@ static void TcWide_Tick()
 			wf(0x215b50), wf(0x215b54), gok ? wf(g - 0x7d10) : 0.f, gok ? wf(g - 0x7d0c) : 0.f, gok ? wf(g - 0x74ac) : 0.f, gok ? wf(g - 0x74a8) : 0.f,
 			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k);
 		for (u32& c : vn_wd)
+			c = 0;
+	}
+	// Cobra's shot-ray step, every 10 seconds while the wide view is on
+	if (mg == ModGame::Cobra && wide_active && wdiag.shown < 40 && (wide_tick % 600) == 0)
+	{
+		wdiag.shown++;
+		Console.WriteLn("[TC Wide] check (Cobra aim): calls=%u known_caller=%u address_ok=%u values_ok=%u base_ok=%u widened=%u sp=%08X a1=%08X ray=%.4f,%.4f,%.4f camera_lens=%.3f",
+			cbr_ray[0], cbr_ray[1], cbr_ray[2], cbr_ray[3], cbr_ray[4], cbr_ray[5], cbr_ray_sp, cbr_ray_a1, cbr_ray_v[0], cbr_ray_v[1], cbr_ray_v[2], wf(cbr_lens));
+		for (u32& c : cbr_ray)
 			c = 0;
 	}
 	// first-pass check-up: every 5 seconds while the wide view is asked for but not showing (TC4, Cobra)
