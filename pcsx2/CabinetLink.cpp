@@ -2603,6 +2603,7 @@ namespace
 	float cbr_sc_c[3] = {}, cbr_sc_e[3] = {}, cbr_sc_u[3] = {};
 	u32 cbr_sc_frames = 0, cbr_sc_shots = 0, cbr_sc_frame_no = 0;
 	float cbr_sc_gx = 0, cbr_sc_gy = 0;
+	bool cbr_sc_on = false; // TC_WIDE_TEST=16 turns the after-shot memory search on
 	void cbr_scan()
 	{
 		if (!cbr_sc_frames || !eeMem)
@@ -2674,6 +2675,8 @@ namespace
 		return life >= 1 && life <= 99;
 	}
 
+	u32 cbr_fx_n[4] = {}, cbr_test = 0;
+	float cbr_fx_w[2] = {};
 	u32 cbr_ring_n[7] = {}, cbr_ring_skip = 0; // check-up: narrowed pieces per path; trial: paths left alone
 	float cbr_ring_last[7][4] = {};
 	void cbr_ring(u32 src, u32 target, u32 sp, u32 arg, u32 arg1, u32 reg16, u32 reg17, u32 slot)
@@ -2766,6 +2769,22 @@ namespace
 		const u32 sp = plain(cpuRegs.GPR.n.sp.UL[0]), arg = plain(cpuRegs.GPR.n.a0.UL[0]), arg1 = plain(cpuRegs.GPR.n.a1.UL[0]);
 		const u32 reg16 = plain(cpuRegs.GPR.n.s0.UL[0]), reg17 = plain(cpuRegs.GPR.n.s1.UL[0]), reg20 = plain(cpuRegs.GPR.n.s4.UL[0]);
 		const u32 slot = ll_r(cbr_slot);
+		// Two of the game's effect drawers build their own lens table from the 4:3 lens value instead of
+		// using the camera's tables, so their pictures (the orange shot burst among them) landed in the
+		// wrong place sideways on a wide picture. Give them the wide width so they agree with the camera.
+		if (target == 0x247340u)
+		{
+			const bool fx_a = src == 0x1F9114u, fx_b = src == 0x2DEC90u;
+			if (!fx_a && !fx_b)
+				return;
+			cbr_fx_n[fx_a ? 0 : 1]++;
+			cbr_fx_w[fx_a ? 0 : 1] = fpuRegs.fpr[15].f;
+			if (!(cbr.changed && wide_active) || slot != 0 || (cbr_test & (fx_a ? 4u : 8u)))
+				return;
+			cbr_fx_n[fx_a ? 2 : 3]++;
+			fpuRegs.fpr[15].f /= wide_k;
+			return;
+		}
 		const u64 t = wide_tick;
 		if (target == 0x274230u || target == 0x25F4B0u)
 			return cbr_ring(src, target, sp, arg, arg1, reg16, reg17, slot);
@@ -2818,7 +2837,7 @@ namespace
 					wf(cbr_rl.mat), wf(cbr_rl.mat + 4), wf(cbr_rl.mat + 8), wf(cbr_rl.mat + 32), wf(cbr_rl.mat + 36), wf(cbr_rl.mat + 40),
 					wf(cbr_rl.mat + 48), wf(cbr_rl.mat + 52), wf(cbr_rl.mat + 56), cbr.changed ? 1 : 0, wide_active ? 1 : 0);
 			}
-			if (cbr_rl.open && cbr_rl.site == 0x1428E4u && target == 0x1428ECu && std::abs(cbr_rl.before) > 0.6f && cbr_sc_shots < 6 && !cbr_sc_frames &&
+			if (cbr_rl.open && cbr_rl.site == 0x1428E4u && target == 0x1428ECu && std::abs(cbr_rl.before) > 0.6f && cbr_sc_on && cbr_sc_shots < 6 && !cbr_sc_frames &&
 				cbr_rl.after != cbr_rl.before && wram(cbr_rl.out, 16) && wram(cbr_rl.mat, 64))
 			{
 				float e[3], u[3], ne = 0, nu = 0;
@@ -2938,7 +2957,7 @@ static void TcWide_GameStart()
 		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::Cobra)
-		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u})
+		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u, 0x247340u})
 			TcEeHookAdd(pc);
 	else
 		return; // Time Crisis 3: no widescreen camera known
@@ -2948,7 +2967,9 @@ static void TcWide_GameStart()
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
 	{
 		const char* t = std::getenv("TC_WIDE_TEST");
-		cbr_ring_skip = (t && *t) ? static_cast<u32>(std::atoi(t)) & 3u : 0u;
+		cbr_test = (t && *t) ? static_cast<u32>(std::atoi(t)) : 0u;
+		cbr_ring_skip = cbr_test & 3u;
+		cbr_sc_on = (cbr_test & 16u) != 0;
 	}
 	if (mg == ModGame::Cobra)
 		Console.WriteLn("[TC Wide] Cobra trial values: aim=%.4f focal_follows_camera=%d", vn_aim_k, cbr_scale_k ? 1 : 0);
@@ -2998,6 +3019,10 @@ static void TcWide_Tick()
 			cbr_ring_n[0], cbr_ring_n[1], cbr_ring_n[2], cbr_ring_n[3], cbr_ring_n[4], cbr_ring_n[5], cbr_ring_n[6], cbr_ring_skip,
 			cbr_ring_last[0][0], cbr_ring_last[0][1], cbr_ring_last[0][2], cbr_ring_last[0][3], cbr_ring_last[1][0], cbr_ring_last[1][1], cbr_ring_last[1][2], cbr_ring_last[1][3],
 			cbr_ring_last[2][0], cbr_ring_last[2][1], cbr_ring_last[2][2], cbr_ring_last[2][3]);
+		Console.WriteLn("[TC Wide] check (Cobra effects): drawer A seen=%u widened=%u width=%.1f, drawer B seen=%u widened=%u width=%.1f, test=%u",
+			cbr_fx_n[0], cbr_fx_n[2], cbr_fx_w[0], cbr_fx_n[1], cbr_fx_n[3], cbr_fx_w[1], cbr_test);
+		for (u32& c : cbr_fx_n)
+			c = 0;
 		for (u32& c : cbr_ring_n)
 			c = 0;
 		for (u32& c : cbr_ray)
