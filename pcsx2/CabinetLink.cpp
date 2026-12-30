@@ -2449,6 +2449,21 @@ namespace
 						wwf(point, wf(point) * s);
 				}
 				break;
+			case 0x178DD8:
+				// 2D sprites (HUD, text, logos): the game places them from the left edge, so once they are
+				// narrowed to keep their shape they sat to the left. Move them to the middle: the 4:3 layout
+				// stays together in the centre of the wide picture. Runs once per sprite, before its corners.
+				if (cpuRegs.GPR.n.v1.UL[0] == 0 && ll_r(0x178dd8) == 0x28620004u)
+				{
+					const u32 wa = (cpuRegs.GPR.n.gp.UL[0] - 0x7d10u) & 0x1FFFFFFFu;
+					if (wa <= LL_RAM - 4)
+					{
+						const float width = wf(wa);
+						if (std::isfinite(width) && width > 0.f && width < 8192.f)
+							fpuRegs.fpr[4].f += width * (1.0f - wide_k) * 0.5f;
+					}
+				}
+				break;
 			case 0x17B0F4: // film bars and fades
 				if ((src >= 0x1ADDD0 && src < 0x1AE410) || src == 0x1AE470)
 					f12 *= s;
@@ -2655,7 +2670,7 @@ static void TcWide_GameStart()
 		for (u32 pc : {0x1a80b0u, 0x26e3d0u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::VN)
-		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u})
+		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::Cobra)
 		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u})
@@ -2709,8 +2724,9 @@ static void TcWide_Tick()
 			wide_set(false, "Cobra");
 		}
 	}
-	// Vampire Night's whole picture is wide; the other two only while their game camera is
-	const AspectRatioType want = (mg == ModGame::VN || wide_active) ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
+	// The picture always fills a 16:9 screen in this mode. Vampire Night is wide throughout; in the other
+	// two the 3D camera is wide while playing, and titles, menus and movies are simply stretched.
+	const AspectRatioType want = AspectRatioType::R16_9;
 	if (EmuConfig.CurrentAspectRatio != want)
 		EmuConfig.CurrentAspectRatio = want;
 }
