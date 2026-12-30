@@ -71,6 +71,11 @@ void TcLowLatency_GameStart(const char* gameid);
 // True while Time Crisis 4's game camera is in its 16:9 view and the flat (HUD) pictures should be
 // kept at their own shape and moved to the screen edges by the renderer. Read on the GS thread.
 extern std::atomic<bool> g_tc4_wide_hud;
+// Counters the renderer side uses to notice a new view or a stale one: the frame number, the frame
+// the wide camera was last applied, and a number that changes each time the wide view goes on or off.
+// g_tc4_wide_req is true for the whole session when Time Crisis 4 runs with the wide view asked for.
+extern std::atomic<u64> g_tc4_tick, g_tc4_cam_frame, g_tc4_epoch;
+extern std::atomic<bool> g_tc4_wide_req;
 // Gun tracker search (TC_GUN_SCAN=1): finds where the running game keeps the gun position, by
 // comparing memory at six still gun positions. Called with player 1's position as a fraction of the picture.
 void TcGunScan_Note(float dx, float dy);

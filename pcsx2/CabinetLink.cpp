@@ -1782,6 +1782,8 @@ void TC4LowLatency_Tick()
 // moment ago, so nothing is written unless the game's data is in the expected form.
 // ---------------------------------------------------------------------------------------------
 std::atomic<bool> g_tc4_wide_hud{false};
+std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
+std::atomic<bool> g_tc4_wide_req{false};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
 u32 g_tc_ee_hook_count = 0;
 static bool vn_late_on = false;
@@ -2630,6 +2632,7 @@ namespace
 			return;
 		wide_active = on;
 		g_tc4_wide_hud.store(on && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
+		g_tc4_epoch.fetch_add(1, std::memory_order_relaxed);
 		static int said = 0;
 		if (said++ < 40)
 			Console.WriteLn(Color_StrongGreen, "[TC Wide] %s view %s (frame %llu).", game, on ? "16:9" : "4:3", static_cast<unsigned long long>(wide_tick));
@@ -2682,6 +2685,7 @@ namespace
 			}
 		}
 		wide_cam_frame = wide_tick;
+		g_tc4_cam_frame.store(wide_tick, std::memory_order_relaxed);
 		wide_set(wide, "Time Crisis 4");
 	}
 
@@ -3173,6 +3177,7 @@ static void TcWide_GameStart()
 		const char* h = std::getenv("TC_WIDE_HUD_FIX");
 		wide_hud_fix = !(h && h[0] == '0');
 		g_tc4_wide_hud.store(false, std::memory_order_relaxed);
+		g_tc4_wide_req.store(wide_req && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
 	}
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
 	{
@@ -3192,6 +3197,7 @@ static void TcWide_Tick()
 	if (!wide_req)
 		return;
 	wide_tick++;
+	g_tc4_tick.store(wide_tick, std::memory_order_relaxed);
 	if (mg == ModGame::Cobra)
 		cbr_scan();
 	// first-pass check-up for Vampire Night: every 10 seconds, how often each step ran

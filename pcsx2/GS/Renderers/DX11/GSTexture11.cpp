@@ -5,6 +5,8 @@
 #include "GSTexture11.h"
 #include "GS/GSPng.h"
 #include "GS/GSPerfMon.h"
+#include "CabinetLink.h"
+void Tc4SafeUpload(const void* ptr, unsigned w, unsigned h, int x, int y, int r, int b, const void* src, int pitch, unsigned fmt);
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -59,6 +61,11 @@ bool GSTexture11::Update(const GSVector4i& r, const void* data, int pitch, int l
 {
 	if (layer >= m_mipmap_levels)
 		return false;
+
+	// Time Crisis 4 wide view: fingerprint the picture so the renderer can tell the HUD pieces apart
+	if (layer == 0 && g_tc4_wide_req.load(std::memory_order_relaxed) &&
+		(m_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || m_desc.Format == DXGI_FORMAT_R8_UNORM))
+		Tc4SafeUpload(this, m_desc.Width, m_desc.Height, r.left, r.top, r.right, r.bottom, data, pitch, static_cast<unsigned>(m_desc.Format));
 
 	GSDevice11::GetInstance()->CommitClear(this);
 	g_perfmon.Put(GSPerfMon::TextureUploads, 1);
