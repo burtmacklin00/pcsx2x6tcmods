@@ -900,8 +900,18 @@ static void UpdateLightgunFromMouse()
 		}
 		if (camera)
 		{
-			const float fx = 0.5f + (dx - 0.5f) * GUN_CAM_VISIBLE_X;
-			const float fy = 0.5f + (0.5f - dy) * GUN_CAM_VISIBLE_Y; //reported Y is bottom-up
+			// TC mods (NF): the build's saved Vampire Night gun calibration was made with the parent
+			// emulator, which reports the picture across the whole range. With the camera geometry
+			// above, shots landed only about three quarters of the way out from the middle. So the
+			// whole range is used unless TC_VN_GUN_RANGE=camera asks for the camera geometry.
+			static const bool s_vn_camera_range = []() {
+				const char* v = std::getenv("TC_VN_GUN_RANGE");
+				return v && (v[0] == 'c' || v[0] == 'C');
+			}();
+			const float vis_x = s_vn_camera_range ? GUN_CAM_VISIBLE_X : 1.0f;
+			const float vis_y = s_vn_camera_range ? GUN_CAM_VISIBLE_Y : 1.0f;
+			const float fx = 0.5f + (dx - 0.5f) * vis_x;
+			const float fy = 0.5f + (0.5f - dy) * vis_y; //reported Y is bottom-up
 			// Workaround for the PCSX2 pointer limitation: the outer band of the picture counts as
 			// aiming beside the screen, so the native reload (invalid position -> reloadExe) stays reachable.
 			const float contour = s_gunContour;
