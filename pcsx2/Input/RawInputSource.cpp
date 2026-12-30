@@ -26,10 +26,13 @@ std::string RawInputSource::GetDeviceIdentifier(u32 index)
 	return fmt::format("RawMouse-{}", index);
 }
 
+static void LoadGunIds();
+
 bool RawInputSource::Initialize(SettingsInterface& si, std::unique_lock<std::mutex>& settings_lock)
 {
 	settings_lock.unlock();
 	const std::optional<WindowInfo> toplevel_wi(Host::GetTopLevelWindowInfo());
+	LoadGunIds(); // reads settings, so it must run here, while the settings lock is released
 	settings_lock.lock();
 
 	if (!toplevel_wi.has_value() || toplevel_wi->type != WindowInfo::Type::Win32)
@@ -138,21 +141,35 @@ static u32 FindStoredSlot(const std::string& identity)
 	return InputManager::MAX_POINTER_DEVICES;
 }
 
-// TC mods (NF): the two light gun players are pointers 0 and 1 (the launcher writes their gun IDs to
-// Pointer0Device / Pointer1Device). As in the parent emulator's LightgunHID handling, EVERY mouse
-// interface with a player's ID feeds that player's pointer (some guns show up as two mouse devices,
-// and only one of them sends anything). A pointer whose gun is connected is never given to another device.
-static bool IsLightgunSlot(u32 slot)
+// TC mods (NF): the two light gun players are pointers 0 and 1. The launcher copies their gun IDs from
+// LightgunHID.ini into Pointer0Device / Pointer1Device before every start. When at least one of those
+// guns is connected, ONLY devices with those IDs are used: every other mouse, trackball, stick or
+// touchpad is ignored, so it can neither take a player's pointer nor push a gun out of the list.
+// Every mouse interface with a player's ID feeds that player's pointer (some guns show up as two).
+// With no gun connected at all, ordinary mice are used as before so the games can still be tried.
+static std::string s_gun_id[2];
+static bool s_gun_ids_loaded = false;
+static bool s_guns_only = false;
+
+static void LoadGunIds()
 {
-	if (slot >= 2)
-		return false;
-	const std::string p1 = Host::GetBaseStringSettingValue("RawInput", "Pointer0Device", "");
-	const std::string p2 = Host::GetBaseStringSettingValue("RawInput", "Pointer1Device", "");
-	// Two guns with the very same ID cannot be told apart: keep the old one-device-per-pointer
-	// behaviour for them (first gun found is Player 1, the next is Player 2).
-	if (!p1.empty() && p1 == p2)
-		return false;
-	return !(slot == 0 ? p1 : p2).empty();
+	if (s_gun_ids_loaded)
+		return;
+	// read once: the saved assignment below may later overwrite these two settings
+	s_gun_id[0] = Host::GetBaseStringSettingValue("RawInput", "Pointer0Device", "");
+	s_gun_id[1] = Host::GetBaseStringSettingValue("RawInput", "Pointer1Device", "");
+	s_gun_ids_loaded = true;
+}
+
+static bool IsGunIdentity(const std::string& identity)
+{
+	// no settings access here: this is called while the settings lock is held
+	return !identity.empty() && (identity == s_gun_id[0] || identity == s_gun_id[1]);
+}
+
+static bool GunIdsIdentical()
+{
+	return !s_gun_id[0].empty() && s_gun_id[0] == s_gun_id[1];
 }
 
 bool RawInputSource::ReloadDevices()
@@ -236,28 +253,75 @@ bool RawInputSource::ReloadDevices()
 	}
 
 	// Any remaining entries are newly connected devices.
+	// A light gun plugged in while ordinary mice were in use: from now on the guns are the only devices.
+	if (!s_guns_only)
+	{
+		bool gun_arrived = false;
+		for (const auto& [path, handle] : new_devices)
+			gun_arrived = gun_arrived || IsGunIdentity(GetDeviceIdentity(path));
+		if (gun_arrived)
+		{
+			s_guns_only = true;
+			for (size_t m = m_mice.size(); m-- > 0;)
+			{
+				const InputBindingKey key = MakeGenericControllerButtonKey(InputSourceType::RawInput, m_mice[m].pointer_index, 0);
+				InputManager::OnInputDeviceDisconnected(key, GetDeviceIdentifier(m_mice[m].pointer_index));
+				m_mice.erase(m_mice.begin() + m);
+			}
+			changed = true;
+			Console.WriteLn("(RawInput) A light gun was connected; other mouse devices are now ignored.");
+		}
+	}
+
 	for (const auto& [path, handle] : new_devices)
 	{
-		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES && !IsLightgunSlot(FindStoredSlot(GetDeviceIdentity(path))))
-			continue;
-
-		// Saved slot if free (restores assignment after full disconnect/reconnect), else first free.
-		const u32 preferred_slot = FindStoredSlot(GetDeviceIdentity(path));
-		u32 taken_mask = 0;
-		for (const auto& m : m_mice)
-			if (m.pointer_index < InputManager::MAX_POINTER_DEVICES)
-				taken_mask |= (1u << m.pointer_index);
-
+		const std::string identity = GetDeviceIdentity(path);
 		u32 assigned_slot;
-		if (preferred_slot < InputManager::MAX_POINTER_DEVICES && (!(taken_mask & (1u << preferred_slot)) || IsLightgunSlot(preferred_slot)))
+		if (s_guns_only)
 		{
-			assigned_slot = preferred_slot; // a player's gun always gets its own pointer, shared between its interfaces
+			if (!IsGunIdentity(identity))
+				continue; // not a player's gun: ignored
+			if (GunIdsIdentical())
+			{
+				// same ID on both guns: first free of the two player pointers
+				bool used[2] = {};
+				for (const auto& m : m_mice)
+					if (m.pointer_index < 2)
+						used[m.pointer_index] = true;
+				if (!used[0])
+					assigned_slot = 0;
+				else if (!used[1])
+					assigned_slot = 1;
+				else
+					continue;
+			}
+			else
+			{
+				assigned_slot = (identity == s_gun_id[0]) ? 0 : 1; // shared between the gun's interfaces
+			}
 		}
 		else
 		{
-			assigned_slot = static_cast<u32>(std::countr_zero(~taken_mask));
-			if (assigned_slot >= InputManager::MAX_POINTER_DEVICES)
-				break;
+			if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES)
+				continue;
+
+			// Saved slot if free (restores assignment after full disconnect/reconnect), else first free.
+			const u32 preferred_slot = FindStoredSlot(identity);
+			u32 taken_mask = 0;
+			for (const auto& m : m_mice)
+				if (m.pointer_index < InputManager::MAX_POINTER_DEVICES)
+					taken_mask |= (1u << m.pointer_index);
+
+			if (preferred_slot < InputManager::MAX_POINTER_DEVICES && !(taken_mask & (1u << preferred_slot)))
+			{
+				assigned_slot = preferred_slot;
+			}
+			else
+			{
+				assigned_slot = static_cast<u32>(std::countr_zero(~taken_mask));
+				if (assigned_slot >= InputManager::MAX_POINTER_DEVICES)
+					break;
+			}
 		}
 
 		RawMouseDevice dev;
@@ -450,7 +514,7 @@ bool RawInputSource::EnumerateRawMice()
 			continue;
 
 		// The list is limited, but a player's light gun is never the device that gets left out.
-		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES && !IsLightgunSlot(FindStoredSlot(GetDeviceIdentity(device_path))))
+		if (m_mice.size() >= InputManager::MAX_POINTER_DEVICES && !IsGunIdentity(GetDeviceIdentity(device_path)))
 			continue;
 
 		RawMouseDevice dev;
@@ -471,20 +535,58 @@ void RawInputSource::AssignPointerIndices()
 	if (m_mice.empty())
 		return;
 
+	// Light guns from LightgunHID.ini: when one is connected, they are the only devices used.
+	bool any_gun = false;
+	for (const auto& mouse : m_mice)
+		any_gun = any_gun || IsGunIdentity(GetDeviceIdentity(mouse.device_path));
+	s_guns_only = any_gun;
+	if (any_gun)
+	{
+		const bool identical = GunIdsIdentical();
+		u32 ignored = 0;
+		u32 twins = 0;
+		for (size_t m = 0; m < m_mice.size();)
+		{
+			const std::string identity = GetDeviceIdentity(m_mice[m].device_path);
+			bool keep = IsGunIdentity(identity);
+			if (keep && identical)
+			{
+				// both guns carry the same ID: first one found is Player 1, the next is Player 2
+				keep = (twins < 2);
+				if (keep)
+					m_mice[m].pointer_index = twins++;
+			}
+			else if (keep)
+			{
+				m_mice[m].pointer_index = (identity == s_gun_id[0]) ? 0 : 1;
+			}
+			if (!keep)
+			{
+				m_mice.erase(m_mice.begin() + m);
+				ignored++;
+				continue;
+			}
+			m_mice[m].display_name = GetDisplayNameForDevice(m_mice[m].device_path, m_mice[m].pointer_index);
+			m++;
+		}
+		bool have[2] = {};
+		for (const auto& mouse : m_mice)
+			have[mouse.pointer_index] = true;
+		Console.WriteLn("(RawInput) Light guns only: Player 1 gun %s, Player 2 gun %s; %u other mouse device(s) ignored.",
+			have[0] ? "found" : "NOT connected", have[1] ? "found" : "NOT connected", ignored);
+		if (identical)
+			Console.WriteLn("(RawInput) Both players have the same gun ID (%s); the guns cannot be told apart reliably.", s_gun_id[0].c_str());
+		return;
+	}
+	Console.WriteLn("(RawInput) No light gun from LightgunHID.ini is connected; ordinary mouse devices are used.");
+
 	bool slot_taken[InputManager::MAX_POINTER_DEVICES] = {};
 	std::vector<bool> assigned(m_mice.size(), false);
 	for (size_t m = 0; m < m_mice.size(); m++)
 	{
 		const u32 slot = FindStoredSlot(GetDeviceIdentity(m_mice[m].device_path));
-		if (slot >= InputManager::MAX_POINTER_DEVICES)
+		if (slot >= InputManager::MAX_POINTER_DEVICES || slot_taken[slot])
 			continue;
-		if (slot_taken[slot])
-		{
-			// same ID as the device already there: a player's gun may share its pointer, others may not
-			if (!IsLightgunSlot(slot))
-				continue;
-			Console.WriteLn("(RawInput) Player %u gun has another interface; it also feeds pointer %u: %s", slot + 1, slot, m_mice[m].device_path.c_str());
-		}
 		m_mice[m].pointer_index = slot;
 		slot_taken[slot] = true;
 		assigned[m] = true;
@@ -495,7 +597,6 @@ void RawInputSource::AssignPointerIndices()
 	{
 		if (assigned[m])
 			continue;
-		// (a player's pointer whose gun is not connected stays open, so a plain mouse can still be used to test)
 		while (next_free < InputManager::MAX_POINTER_DEVICES && slot_taken[next_free])
 			next_free++;
 		if (next_free >= InputManager::MAX_POINTER_DEVICES)
