@@ -2421,6 +2421,17 @@ namespace
 	// ---------------- Vampire Night ----------------
 	u32 vn_wd[8] = {}; // how often each wide-view step ran (check-up log)
 	float vn_wd_x = 0.f; // last shot's sideways aim value as the game had it
+	u32 vn_gp = 0;
+	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
+	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
+	float wide_envf(const char* name, float def, float lo, float hi)
+	{
+		const char* v = std::getenv(name);
+		if (!v || !*v)
+			return def;
+		const float f = static_cast<float>(std::atof(v));
+		return (std::isfinite(f) && f >= lo && f <= hi) ? f : def;
+	}
 	void vn_wide_hook(u32 pc)
 	{
 		if (!vn_code_ok())
@@ -2432,7 +2443,7 @@ namespace
 		{
 			case 0x1775C0: // 3D projection, and 2D kept in proportion
 				vn_wd[0]++;
-				f12 *= s;
+				f12 *= vn_cam_k;
 				break;
 			case 0x178940:
 				vn_wd[1]++;
@@ -2441,7 +2452,7 @@ namespace
 			case 0x197CB0: // shot ray and sight
 				vn_wd[2]++;
 				vn_wd_x = f12;
-				f12 *= s;
+				f12 *= vn_aim_k;
 				break;
 			case 0x17B230:
 				if (src == 0x1B03E4)
@@ -2449,13 +2460,13 @@ namespace
 				else if (src == 0x1B0B00)
 					vn_wd[4]++;
 				if (src == 0x1B03E4 || src == 0x1B0B00)
-					f12 *= s;
+					f12 *= vn_aim_k;
 				break;
 			case 0x193350: // muzzle flash and tracer
 				if (src == 0x1B0890)
 				{
 					vn_wd[5]++;
-					f12 *= s;
+					f12 *= vn_aim_k;
 				}
 				break;
 			case 0x17A640:
@@ -2464,7 +2475,7 @@ namespace
 					vn_wd[6]++;
 					const u32 point = cpuRegs.GPR.n.a0.UL[0] & 0x1FFFFFFFu;
 					if (point <= LL_RAM - 4)
-						wwf(point, wf(point) * s);
+						wwf(point, wf(point) * vn_aim_k);
 				}
 				break;
 			case 0x178DD8:
@@ -2474,12 +2485,13 @@ namespace
 				if (cpuRegs.GPR.n.v1.UL[0] == 0 && ll_r(0x178dd8) == 0x28620004u)
 				{
 					vn_wd[7]++;
+					vn_gp = cpuRegs.GPR.n.gp.UL[0];
 					const u32 wa = (cpuRegs.GPR.n.gp.UL[0] - 0x7d10u) & 0x1FFFFFFFu;
 					if (wa <= LL_RAM - 4)
 					{
 						const float width = wf(wa);
 						if (std::isfinite(width) && width > 0.f && width < 8192.f)
-							fpuRegs.fpr[4].f += width * (1.0f - wide_k) * 0.5f;
+							fpuRegs.fpr[4].f += width * vn_hud_k;
 					}
 				}
 				break;
@@ -2498,6 +2510,7 @@ namespace
 		u64 fresh = 0, applied = 0;
 		bool armed = false, changed = false;
 	} cbr;
+	u32 cbr_dbg_sp = 0, cbr_dbg_arg = 0;
 	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
 	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
 
@@ -2585,8 +2598,10 @@ namespace
 			return;
 		}
 		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
-		const u32 sp = cpuRegs.GPR.n.sp.UL[0], arg = cpuRegs.GPR.n.a0.UL[0], arg1 = cpuRegs.GPR.n.a1.UL[0];
-		const u32 reg16 = cpuRegs.GPR.n.s0.UL[0], reg17 = cpuRegs.GPR.n.s1.UL[0], reg20 = cpuRegs.GPR.n.s4.UL[0];
+		// the game's pointers can carry a segment in their top bits; work with the plain memory address
+		const auto plain = [](u32 x) { return (x >= 0x80000000u && x < 0xC0000000u) ? (x & 0x1FFFFFFFu) : (x >= 0x20000000u && x < 0x30000000u) ? x - 0x20000000u : x; };
+		const u32 sp = plain(cpuRegs.GPR.n.sp.UL[0]), arg = plain(cpuRegs.GPR.n.a0.UL[0]), arg1 = plain(cpuRegs.GPR.n.a1.UL[0]);
+		const u32 reg16 = plain(cpuRegs.GPR.n.s0.UL[0]), reg17 = plain(cpuRegs.GPR.n.s1.UL[0]), reg20 = plain(cpuRegs.GPR.n.s4.UL[0]);
 		const u32 slot = ll_r(cbr_slot);
 		const u64 t = wide_tick;
 		if (target == 0x274230u || target == 0x25F4B0u)
@@ -2612,6 +2627,8 @@ namespace
 			const bool valid = c1 && c2 && c3 && c4 && c5 && c6;
 			wdiag.apply++;
 			wdiag.fail = (c1 ? 0u : 1u) | (c2 ? 0u : 2u) | (c3 ? 0u : 4u) | (c4 ? 0u : 8u) | (c5 ? 0u : 16u) | (c6 ? 0u : 32u) | (c7 ? 0u : 64u);
+			cbr_dbg_sp = cpuRegs.GPR.n.sp.UL[0];
+			cbr_dbg_arg = cpuRegs.GPR.n.a0.UL[0];
 			cbr.armed = false;
 			cbr.changed = valid && c7;
 			if (cbr.changed)
@@ -2696,6 +2713,9 @@ static void TcWide_GameStart()
 			TcEeHookAdd(pc);
 	else
 		return; // Time Crisis 3: no widescreen camera known
+	vn_cam_k = wide_envf("TC_WIDE_CAM", 1.0f / wide_k, 0.5f, 3.0f);
+	vn_aim_k = wide_envf("TC_WIDE_AIM", 1.0f / wide_k, 0.5f, 3.0f);
+	vn_hud_k = wide_envf("TC_WIDE_HUD", (1.0f - wide_k) * 0.5f, -1.0f, 1.0f);
 	wide_req = true;
 	Console.WriteLn(Color_StrongGreen, "[TC Wide] True 16:9 view requested (first pass; HUD and menus are not redrawn).");
 }
@@ -2709,9 +2729,14 @@ static void TcWide_Tick()
 	if (mg == ModGame::VN && wdiag.shown < 30 && (wide_tick % 600) == 0)
 	{
 		wdiag.shown++;
-		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X,%04X",
+		const u32 g = vn_gp & 0x1FFFFFFFu;
+		const bool gok = g > 0x100000u && g < LL_RAM;
+		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X "
+						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f",
 			vn_wd[0], vn_wd[1], vn_wd[2], vn_wd[3], vn_wd[4], vn_wd[5], vn_wd[6], vn_wd[7], vn_wd_x,
-			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF), static_cast<unsigned>(ll_r(0x425dd4) & 0xFFFF));
+			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF),
+			wf(0x215b50), wf(0x215b54), gok ? wf(g - 0x7d10) : 0.f, gok ? wf(g - 0x7d0c) : 0.f, gok ? wf(g - 0x74ac) : 0.f, gok ? wf(g - 0x74a8) : 0.f,
+			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k);
 		for (u32& c : vn_wd)
 			c = 0;
 	}
@@ -2720,8 +2745,8 @@ static void TcWide_Tick()
 	{
 		wdiag.shown++;
 		if (mg == ModGame::Cobra)
-			Console.WriteLn("[TC Wide] check (Cobra): hooks=%u calls=%u gp_other=%u builder=%u camera=%u failed=0x%02X life=%u slot=%u focal=%.3f desc=%08X/%u/%u/%04X lens=%.3f/%.1f view=%.3f/%.1f proj=%.5f/%.1f vis=%.5f/%.1f",
-				g_tc_ee_hook_count, wdiag.calls, wdiag.badgp, wdiag.arm, wdiag.apply, wdiag.fail, ll_r(0x59bb60), ll_r(cbr_slot), wf(cbr_focal),
+			Console.WriteLn("[TC Wide] check (Cobra): hooks=%u calls=%u gp_other=%u builder=%u camera=%u failed=0x%02X sp=%08X arg=%08X life=%u slot=%u focal=%.3f desc=%08X/%u/%u/%04X lens=%.3f/%.1f view=%.3f/%.1f proj=%.5f/%.1f vis=%.5f/%.1f",
+				g_tc_ee_hook_count, wdiag.calls, wdiag.badgp, wdiag.arm, wdiag.apply, wdiag.fail, cbr_dbg_sp, cbr_dbg_arg, ll_r(0x59bb60), ll_r(cbr_slot), wf(cbr_focal),
 				ll_r(cbr_desc + 0x30), ll_r(cbr_desc + 0x34), ll_r(cbr_desc + 0x38), ll_r(cbr_desc + 0x50) & 0xFFFF,
 				wf(cbr_lens), wf(cbr_lens + 44), wf(cbr_viewport), wf(cbr_viewport + 44), wf(cbr_proj), wf(cbr_proj + 44), wf(cbr_vis), wf(cbr_vis + 44));
 		else
