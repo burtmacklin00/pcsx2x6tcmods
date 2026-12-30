@@ -1,4 +1,6 @@
 #include "ACSRAM.h"
+#include <cstdlib>
+#include <cstring>
 #include "IopMem.h"
 #include "common/Console.h"
 #include "common/Error.h"
@@ -14,6 +16,39 @@ std::string ACSRAM::filepath = "";
 bool LockSave = false; //why? because I dont wanna wipe an SRAM image that already existed but failed to be read
 
 
+// TC mods (NF): Time Crisis 3 keeps a five-point gun calibration (centre and four corners) in its
+// saved settings, twice (a working copy and a spare 400 bytes later). This emulator reports the gun
+// on the game's own 640x448 scale, for which the game's standard values are exactly right; they are
+// the values the two-player copies have always used. A settings file carried over from the older
+// emulator holds values shot by hand on that emulator's 640x224 scale, which put the aim far off
+// here. Put the standard values in place whenever the file holds anything else, so the aim is the
+// same on every setup. TC_TC3_GUN_CAL=game keeps whatever the file holds.
+static void TcFixTc3GunCalibration()
+{
+    static const u8 id[8] = {'T', 'S', 'T', '-', '0', '3', 'A', ' '};
+    static const s16 standard[10] = {320, 220, 90, 360, 550, 360, 550, 80, 90, 80};
+    constexpr u32 at = 216, spare = 616;
+    if (std::memcmp(ACSRAM::buffer + 4, id, sizeof(id)) != 0)
+        return; // not Time Crisis 3's settings
+    const char* keep = std::getenv("TC_TC3_GUN_CAL");
+    if (keep && (keep[0] == 'g' || keep[0] == 'G'))
+        return;
+    s16 now[10];
+    std::memcpy(now, ACSRAM::buffer + at, sizeof(now));
+    if (std::memcmp(now, standard, sizeof(standard)) == 0)
+        return;
+    // only replace something that looks like a calibration: five points inside a 640x448 field
+    for (u32 i = 0; i < 10; i += 2)
+        if (now[i] < 0 || now[i] > 640 || now[i + 1] < 0 || now[i + 1] > 448)
+            return;
+    const bool spare_same = std::memcmp(ACSRAM::buffer + spare, now, sizeof(now)) == 0;
+    std::memcpy(ACSRAM::buffer + at, standard, sizeof(standard));
+    if (spare_same)
+        std::memcpy(ACSRAM::buffer + spare, standard, sizeof(standard));
+    Console.WriteLn(Color_StrongGreen, "[TC3 Gun] Standard gun calibration put in place of the saved one (was centre %d,%d corners %d,%d %d,%d %d,%d %d,%d; spare copy %s).",
+        now[0], now[1], now[2], now[3], now[4], now[5], now[6], now[7], now[8], now[9], spare_same ? "updated too" : "left alone");
+}
+
 int ACSRAM::ReadFile() {
     Error error;
     FILE* FD = std::fopen(ACSRAM::filepath.c_str(), "r+b");
@@ -24,6 +59,7 @@ int ACSRAM::ReadFile() {
         if (std::fread(compbuf, sizeof(compbuf), 1, FD) == 1) {
             std::memcpy(ACSRAM::buffer, compbuf, ACSRAM_MAX_SIZE);
             Console.WriteLn(Color_StrongCyan, "%-16s OK", __FUNCTION__);
+            TcFixTc3GunCalibration();
             return 1;
         } else {
             Console.ErrorFmt("ACSRAM: Could not read all the data. locking save");
