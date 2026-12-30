@@ -2419,6 +2419,8 @@ namespace
 	}
 
 	// ---------------- Vampire Night ----------------
+	u32 vn_wd[8] = {}; // how often each wide-view step ran (check-up log)
+	float vn_wd_x = 0.f; // last shot's sideways aim value as the game had it
 	void vn_wide_hook(u32 pc)
 	{
 		if (!vn_code_ok())
@@ -2429,21 +2431,37 @@ namespace
 		switch (pc)
 		{
 			case 0x1775C0: // 3D projection, and 2D kept in proportion
+				vn_wd[0]++;
+				f12 *= s;
+				break;
 			case 0x178940:
+				vn_wd[1]++;
+				f12 *= s;
+				break;
 			case 0x197CB0: // shot ray and sight
+				vn_wd[2]++;
+				vn_wd_x = f12;
 				f12 *= s;
 				break;
 			case 0x17B230:
+				if (src == 0x1B03E4)
+					vn_wd[3]++;
+				else if (src == 0x1B0B00)
+					vn_wd[4]++;
 				if (src == 0x1B03E4 || src == 0x1B0B00)
 					f12 *= s;
 				break;
 			case 0x193350: // muzzle flash and tracer
 				if (src == 0x1B0890)
+				{
+					vn_wd[5]++;
 					f12 *= s;
+				}
 				break;
 			case 0x17A640:
 				if (src == 0x1B0950)
 				{
+					vn_wd[6]++;
 					const u32 point = cpuRegs.GPR.n.a0.UL[0] & 0x1FFFFFFFu;
 					if (point <= LL_RAM - 4)
 						wwf(point, wf(point) * s);
@@ -2455,6 +2473,7 @@ namespace
 				// stays together in the centre of the wide picture. Runs once per sprite, before its corners.
 				if (cpuRegs.GPR.n.v1.UL[0] == 0 && ll_r(0x178dd8) == 0x28620004u)
 				{
+					vn_wd[7]++;
 					const u32 wa = (cpuRegs.GPR.n.gp.UL[0] - 0x7d10u) & 0x1FFFFFFFu;
 					if (wa <= LL_RAM - 4)
 					{
@@ -2686,6 +2705,16 @@ static void TcWide_Tick()
 	if (!wide_req)
 		return;
 	wide_tick++;
+	// first-pass check-up for Vampire Night: every 10 seconds, how often each step ran
+	if (mg == ModGame::VN && wdiag.shown < 30 && (wide_tick % 600) == 0)
+	{
+		wdiag.shown++;
+		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X,%04X",
+			vn_wd[0], vn_wd[1], vn_wd[2], vn_wd[3], vn_wd[4], vn_wd[5], vn_wd[6], vn_wd[7], vn_wd_x,
+			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF), static_cast<unsigned>(ll_r(0x425dd4) & 0xFFFF));
+		for (u32& c : vn_wd)
+			c = 0;
+	}
 	// first-pass check-up: every 5 seconds while the wide view is asked for but not showing (TC4, Cobra)
 	if (mg != ModGame::VN && !wide_active && wdiag.shown < 24 && (wide_tick % 300) == 0)
 	{
