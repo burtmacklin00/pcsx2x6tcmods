@@ -2357,7 +2357,9 @@ namespace
 	}
 	void wwf(u32 a, float x) { std::memcpy(eeMem->Main + a, &x, 4); }
 	bool wnear(float a, float b) { return std::isfinite(a) && std::abs(a - b) < 0.001f * (1.f + std::abs(b)); }
-	bool wram(u32 a, u32 need) { return a >= 0x100000u && a <= LL_RAM - need && !(a & 3u); }
+	// the arcade boards expose more memory than a home console (the stack sits near 128 MB)
+	u32 wlim() { return std::max<u32>(LL_RAM, Ps2MemSize::ExposedRam); }
+	bool wram(u32 a, u32 need) { return a >= 0x100000u && a <= wlim() - need && !(a & 3u); }
 	void wide_set(bool on, const char* game)
 	{
 		if (wide_active == on)
@@ -2474,7 +2476,7 @@ namespace
 				{
 					vn_wd[6]++;
 					const u32 point = cpuRegs.GPR.n.a0.UL[0] & 0x1FFFFFFFu;
-					if (point <= LL_RAM - 4)
+					if (point <= wlim() - 4)
 						wwf(point, wf(point) * vn_aim_k);
 				}
 				break;
@@ -2566,7 +2568,7 @@ namespace
 		const u32 region = arg & 0xE0000000u;
 		if (region && region != 0x20000000u && region != 0x80000000u && region != 0xA0000000u)
 			return;
-		const u32 point = (arg >= 0x30000000u && arg - 0x30000000u < LL_RAM) ? arg - 0x30000000u : arg - region;
+		const u32 point = (arg >= 0x30000000u && arg - 0x30000000u < wlim()) ? arg - 0x30000000u : arg - region;
 		if (!wram(point, 16))
 			return;
 		const bool rim = path == 2;
