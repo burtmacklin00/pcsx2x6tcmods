@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include "common/Pcsx2Types.h"
 
 #include <string>
@@ -67,6 +68,9 @@ extern u32 g_tc_ee_hooks[TC_EE_HOOK_MAX];
 extern u32 g_tc_ee_hook_count;
 void* TcEeHookThunk(u32 slot);
 void TcLowLatency_GameStart(const char* gameid);
+// True while Time Crisis 4's game camera is in its 16:9 view and the flat (HUD) pictures should be
+// kept at their own shape and moved to the screen edges by the renderer. Read on the GS thread.
+extern std::atomic<bool> g_tc4_wide_hud;
 // Gun tracker search (TC_GUN_SCAN=1): finds where the running game keeps the gun position, by
 // comparing memory at six still gun positions. Called with player 1's position as a fraction of the picture.
 void TcGunScan_Note(float dx, float dy);

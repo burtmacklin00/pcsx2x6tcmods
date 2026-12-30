@@ -1781,6 +1781,7 @@ void TC4LowLatency_Tick()
 // A gun's position is only replaced when the value the game holds is one this emulator sent a
 // moment ago, so nothing is written unless the game's data is in the expected form.
 // ---------------------------------------------------------------------------------------------
+std::atomic<bool> g_tc4_wide_hud{false};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
 u32 g_tc_ee_hook_count = 0;
 static bool vn_late_on = false;
@@ -2602,6 +2603,7 @@ void TcMods_Tick()
 namespace
 {
 	bool wide_req = false, wide_active = false;
+	bool wide_hud_fix = true; // TC_WIDE_HUD_FIX=0 leaves Time Crisis 4's flat pictures stretched
 	u64 wide_tick = 0, wide_cam_frame = 0;
 	constexpr float wide_k = 0.75f; // 4:3 over 16:9
 
@@ -2627,6 +2629,7 @@ namespace
 		if (wide_active == on)
 			return;
 		wide_active = on;
+		g_tc4_wide_hud.store(on && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
 		static int said = 0;
 		if (said++ < 40)
 			Console.WriteLn(Color_StrongGreen, "[TC Wide] %s view %s (frame %llu).", game, on ? "16:9" : "4:3", static_cast<unsigned long long>(wide_tick));
@@ -3166,6 +3169,11 @@ static void TcWide_GameStart()
 	vn_cam_k = wide_envf("TC_WIDE_CAM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_aim_k = wide_envf("TC_WIDE_AIM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_hud_k = wide_envf("TC_WIDE_HUD", (1.0f - wide_k) * 0.5f, -1.0f, 1.0f);
+	{
+		const char* h = std::getenv("TC_WIDE_HUD_FIX");
+		wide_hud_fix = !(h && h[0] == '0');
+		g_tc4_wide_hud.store(false, std::memory_order_relaxed);
+	}
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
 	{
 		const char* t = std::getenv("TC_WIDE_TEST");
