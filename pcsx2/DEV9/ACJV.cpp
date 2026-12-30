@@ -898,6 +898,8 @@ static void UpdateLightgunFromMouse()
 			dx = s_auto.x; // auto link start: aim at the LINK PLAY panel
 			dy = s_auto.y;
 		}
+		if (p == 0)
+			TcGunScan_Note(dx, dy); // no-op unless the gun tracker search is asked for
 		if (camera)
 		{
 			// TC mods (NF): the build's saved Vampire Night gun calibration was made with the parent

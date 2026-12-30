@@ -998,6 +998,8 @@ void CabinetLink_BootSyncDone() {}
 #include "DEV9/ACCardReader.h"
 #include "common/FileSystem.h"
 #include "common/Path.h"
+#include "Host.h"
+#include "fmt/format.h"
 
 namespace
 {
@@ -2177,8 +2179,10 @@ namespace
 static void TcWide_GameStart();
 static void TcWide_Tick();
 
+static void TcGunScan_Start();
 void TcMods_GameStart(const char* gameid)
 {
+	TcGunScan_Start();
 	mg = ModGame::None;
 	mods_profile = nullptr;
 	for (int& h : mods_held)
@@ -2230,8 +2234,164 @@ bool TcMods_PedalReversed()
 	return tc4_code_ok() && ll_playing();
 }
 
+// ---- Gun tracker search -------------------------------------------------------------------------
+// Works for any of these games and needs no knowledge of the game: it only assumes that somewhere
+// the game keeps numbers that follow the gun in a straight-line way. Six still positions are compared;
+// what survives is listed with its scale (a) and offset (b): value = b + a * (fraction across/down).
+namespace
+{
+	struct GsCand
+	{
+		u32 addr;
+		u8 type; // 0 float, 1 32-bit whole number, 2 16-bit whole number
+		u8 model; // bit 0 follows left-right, bit 1 follows up-down
+		float v1, v2;
+	};
+	bool gs_on = false, gs_done = false;
+	std::vector<u8> gs_snap;
+	std::vector<GsCand> gs_c;
+	float gs_x[6] = {}, gs_y[6] = {};
+	u32 gs_n = 0, gs_still = 0;
+	std::atomic<float> gs_dx{-1.f}, gs_dy{-1.f};
+	float gs_lx = -1.f, gs_ly = -1.f;
+
+	u32 gs_lim() { return std::max<u32>(LL_RAM, Ps2MemSize::ExposedRam) - 16u; }
+	bool gs_val(const u8* m, u32 a, u8 type, float* out)
+	{
+		if (type == 0)
+		{
+			float f;
+			std::memcpy(&f, m + a, 4);
+			if (!std::isfinite(f) || std::abs(f) > 70000.f)
+				return false;
+			*out = f;
+		}
+		else if (type == 1)
+		{
+			s32 v;
+			std::memcpy(&v, m + a, 4);
+			if (v > 1100000 || v < -1100000)
+				return false;
+			*out = static_cast<float>(v);
+		}
+		else
+		{
+			s16 v;
+			std::memcpy(&v, m + a, 2);
+			*out = static_cast<float>(v);
+		}
+		return true;
+	}
+
+	void gs_tick()
+	{
+		if (!gs_on || gs_done || !eeMem)
+			return;
+		const float dx = gs_dx.load(std::memory_order_relaxed), dy = gs_dy.load(std::memory_order_relaxed);
+		const bool same = std::abs(dx - gs_lx) < 0.003f && std::abs(dy - gs_ly) < 0.003f;
+		gs_lx = dx;
+		gs_ly = dy;
+		gs_still = same ? gs_still + 1 : 0;
+		if (gs_still != 25 || !(dx > 0.03f && dx < 0.97f && dy > 0.03f && dy < 0.97f))
+			return;
+		for (u32 i = 0; i < gs_n; i++)
+			if (std::abs(dx - gs_x[i]) < 0.08f || std::abs(dy - gs_y[i]) < 0.08f)
+				return; // too close to a spot already used (needs a new place both across and down)
+		const u32 lim = gs_lim();
+		const u8* m = reinterpret_cast<const u8*>(eeMem->Main);
+		const u32 k = gs_n;
+		gs_x[k] = dx;
+		gs_y[k] = dy;
+		gs_n++;
+		if (k == 0)
+		{
+			gs_snap.resize(lim + 16u);
+			std::memcpy(gs_snap.data(), m, lim + 16u);
+		}
+		else if (k == 1)
+		{
+			const u8* o = gs_snap.data();
+			gs_c.clear();
+			for (u32 a = 0x100000u; a < lim && gs_c.size() < 3000000u; a += 2)
+			{
+				for (u8 type = (a & 2u) ? 2 : 0; type < 3; type++)
+				{
+					if (std::memcmp(m + a, o + a, type == 2 ? 2 : 4) == 0)
+						continue;
+					float v1, v2;
+					if (!gs_val(o, a, type, &v1) || !gs_val(m, a, type, &v2))
+						continue;
+					if (std::abs(v2 - v1) < (type == 0 ? 0.004f : 2.f))
+						continue;
+					gs_c.push_back(GsCand{a, type, 3, v1, v2});
+				}
+			}
+		}
+		else
+		{
+			std::vector<GsCand> keep;
+			keep.reserve(gs_c.size() / 8 + 16);
+			for (GsCand c : gs_c)
+			{
+				float v;
+				if (!gs_val(m, c.addr, c.type, &v))
+					continue;
+				const float sx = (c.v2 - c.v1) / (gs_x[1] - gs_x[0]), sy = (c.v2 - c.v1) / (gs_y[1] - gs_y[0]);
+				const float round_off = c.type == 0 ? 0.f : 1.01f;
+				if ((c.model & 1) && std::abs(v - (c.v1 + sx * (dx - gs_x[0]))) > 0.025f * std::abs(sx) + round_off)
+					c.model &= ~1;
+				if ((c.model & 2) && std::abs(v - (c.v1 + sy * (dy - gs_y[0]))) > 0.025f * std::abs(sy) + round_off)
+					c.model &= ~2;
+				if (c.model)
+					keep.push_back(c);
+			}
+			gs_c.swap(keep);
+		}
+		Console.WriteLn(Color_StrongGreen, "[Gun Scan] spot %u of 6 at %.4f across, %.4f down; %zu places still match.", k + 1, dx, dy, gs_c.size());
+		Host::AddKeyedOSDMessage("tc_gun_scan", fmt::format("Gun search: spot {} of 6 recorded", k + 1), 3.0f);
+		if (gs_n < 6)
+			return;
+		gs_done = true;
+		u32 shown = 0;
+		for (const GsCand& c : gs_c)
+		{
+			if (shown++ >= 400)
+				break;
+			float v = 0;
+			gs_val(m, c.addr, c.type, &v);
+			const bool isx = (c.model & 1) != 0;
+			const float s = isx ? (c.v2 - c.v1) / (gs_x[1] - gs_x[0]) : (c.v2 - c.v1) / (gs_y[1] - gs_y[0]);
+			const float b = c.v1 - s * (isx ? gs_x[0] : gs_y[0]);
+			Console.WriteLn("[Gun Scan] %08X %s follows %s: a=%.4f b=%.4f (now %.4f; left/top edge %.3f, right/bottom edge %.3f)%s", c.addr,
+				c.type == 0 ? "float" : c.type == 1 ? "int32" : "int16", isx ? "across" : "down", s, b, v, b, b + s, c.model == 3 ? " [both]" : "");
+		}
+		Console.WriteLn(Color_StrongGreen, "[Gun Scan] finished: %zu places listed.", gs_c.size());
+		Host::AddKeyedOSDMessage("tc_gun_scan", "Gun search finished", 5.0f);
+		gs_snap = {};
+	}
+} // namespace
+
+static void TcGunScan_Start()
+{
+	const char* v = std::getenv("TC_GUN_SCAN");
+	gs_on = v && v[0] == '1';
+	gs_done = false;
+	gs_n = 0;
+	gs_still = 0;
+	gs_c.clear();
+	if (gs_on)
+		Console.WriteLn(Color_StrongGreen, "[Gun Scan] on: hold the gun still for a second at six different spots.");
+}
+
+void TcGunScan_Note(float dx, float dy)
+{
+	gs_dx.store(dx, std::memory_order_relaxed);
+	gs_dy.store(dy, std::memory_order_relaxed);
+}
+
 void TcMods_Tick()
 {
+	gs_tick();
 	if (mg == ModGame::None || !eeMem)
 		return;
 	TcWide_Tick();

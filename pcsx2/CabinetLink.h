@@ -67,6 +67,9 @@ extern u32 g_tc_ee_hooks[TC_EE_HOOK_MAX];
 extern u32 g_tc_ee_hook_count;
 void* TcEeHookThunk(u32 slot);
 void TcLowLatency_GameStart(const char* gameid);
+// Gun tracker search (TC_GUN_SCAN=1): finds where the running game keeps the gun position, by
+// comparing memory at six still gun positions. Called with player 1's position as a fraction of the picture.
+void TcGunScan_Note(float dx, float dy);
 void VnLate_NoteSent(u32 player, u16 x, u16 y);
 bool ACJV_LateGunSampleVN(u32 player, bool* trigger, u16* x, u16* y);
 
