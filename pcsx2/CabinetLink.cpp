@@ -2512,6 +2512,7 @@ namespace
 		u64 fresh = 0, applied = 0;
 		bool armed = false, changed = false;
 	} cbr;
+	bool cbr_scale_k = false;
 	u32 cbr_dbg_sp = 0, cbr_dbg_arg = 0;
 	u32 cbr_ray[6] = {}, cbr_ray_sp = 0, cbr_ray_a1 = 0; // shot-ray step: how far each call got (check-up log)
 	float cbr_ray_v[3] = {};
@@ -2639,6 +2640,10 @@ namespace
 			{
 				for (u32 a : {cbr_lens, cbr_viewport, cbr_proj, cbr_vis})
 					wwf(a, wf(a) * wide_k);
+				// trial (TC_WIDE_CBR_K=1): also narrow the focal value itself, which the game rebuilds
+				// every frame. Hits were landing as if the 4:3 focal were still in use.
+				if (cbr_scale_k)
+					wwf(cbr_focal, k * wide_k);
 				cbr.applied = t;
 				wide_cam_frame = t;
 			}
@@ -2733,6 +2738,9 @@ static void TcWide_GameStart()
 	vn_cam_k = wide_envf("TC_WIDE_CAM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_aim_k = wide_envf("TC_WIDE_AIM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_hud_k = wide_envf("TC_WIDE_HUD", (1.0f - wide_k) * 0.5f, -1.0f, 1.0f);
+	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
+	if (mg == ModGame::Cobra)
+		Console.WriteLn("[TC Wide] Cobra trial values: aim=%.4f focal_follows_camera=%d", vn_aim_k, cbr_scale_k ? 1 : 0);
 	wide_req = true;
 	Console.WriteLn(Color_StrongGreen, "[TC Wide] True 16:9 view requested (first pass; HUD and menus are not redrawn).");
 }
