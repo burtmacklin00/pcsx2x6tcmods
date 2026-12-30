@@ -1339,8 +1339,31 @@ void ImGuiManager::DrawSoftwareCursors()
 	// This one's okay to race, worst that happens is we render the wrong number of cursors for a frame.
 	const u32 pointer_count = InputManager::MAX_POINTER_DEVICES;
 
+	// TC mods (NF): a crosshair is only shown while its gun is in use. One whose pointer has not moved
+	// for 5 seconds (or has never moved, like Player 2's when nobody is playing that side) is hidden,
+	// and comes back the moment the gun moves again. Same idea as the parent emulator's idle time-out.
+	static std::pair<float, float> s_cursor_last_pos[InputManager::MAX_POINTER_DEVICES] = {};
+	static Common::Timer::Value s_cursor_last_move[InputManager::MAX_POINTER_DEVICES] = {};
+	static bool s_cursor_seen[InputManager::MAX_POINTER_DEVICES] = {};
+	const Common::Timer::Value now = Common::Timer::GetCurrentValue();
+
 	for (u32 i = 0; i < pointer_count; i++)
-		DrawSoftwareCursor(s_software_cursors[i], InputManager::GetPointerAbsolutePosition(i));
+	{
+		const std::pair<float, float> pos = InputManager::GetPointerAbsolutePosition(i);
+		if (!s_cursor_seen[i])
+		{
+			s_cursor_seen[i] = true; // first look: remember where it starts, do not count that as movement
+			s_cursor_last_pos[i] = pos;
+			s_cursor_last_move[i] = 0;
+		}
+		else if (pos != s_cursor_last_pos[i])
+		{
+			s_cursor_last_pos[i] = pos;
+			s_cursor_last_move[i] = now;
+		}
+		if (s_cursor_last_move[i] != 0 && Common::Timer::ConvertValueToSeconds(now - s_cursor_last_move[i]) < 5.0)
+			DrawSoftwareCursor(s_software_cursors[i], pos);
+	}
 
 	for (u32 i = InputManager::MAX_POINTER_DEVICES; i < InputManager::MAX_SOFTWARE_CURSORS; i++)
 		DrawSoftwareCursor(s_software_cursors[i], s_software_cursors[i].pos);
