@@ -41,10 +41,28 @@ static void TcFixTc3GunCalibration()
     for (u32 i = 0; i < 10; i += 2)
         if (now[i] < 0 || now[i] > 640 || now[i + 1] < 0 || now[i + 1] > 448)
             return;
+    // The game checks the settings with a total: the 32-bit number at byte 400 is the sum of bytes
+    // 0 to 399. If that total is wrong the game throws every setting away (free play included), so
+    // only touch a file whose total is right, and write the new total with the change.
+    const auto total = []() {
+        u32 t = 0;
+        for (u32 i = 0; i < 400; i++)
+            t += ACSRAM::buffer[i];
+        return t;
+    };
+    u32 saved_total;
+    std::memcpy(&saved_total, ACSRAM::buffer + 400, 4);
+    if (saved_total != total())
+    {
+        Console.Warning("[TC3 Gun] Saved settings total does not match; gun calibration left alone.");
+        return;
+    }
     const bool spare_same = std::memcmp(ACSRAM::buffer + spare, now, sizeof(now)) == 0;
     std::memcpy(ACSRAM::buffer + at, standard, sizeof(standard));
     if (spare_same)
         std::memcpy(ACSRAM::buffer + spare, standard, sizeof(standard));
+    const u32 new_total = total();
+    std::memcpy(ACSRAM::buffer + 400, &new_total, 4);
     Console.WriteLn(Color_StrongGreen, "[TC3 Gun] Standard gun calibration put in place of the saved one (was centre %d,%d corners %d,%d %d,%d %d,%d %d,%d; spare copy %s).",
         now[0], now[1], now[2], now[3], now[4], now[5], now[6], now[7], now[8], now[9], spare_same ? "updated too" : "left alone");
 }
