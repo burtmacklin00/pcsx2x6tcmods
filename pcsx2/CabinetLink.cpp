@@ -2872,6 +2872,16 @@ static void TcWide_Tick()
 		wdiag.shown++;
 		Console.WriteLn("[TC Wide] check (Cobra aim): calls=%u known_caller=%u address_ok=%u values_ok=%u base_ok=%u widened=%u sp=%08X a1=%08X ray=%.4f,%.4f,%.4f camera_lens=%.3f",
 			cbr_ray[0], cbr_ray[1], cbr_ray[2], cbr_ray[3], cbr_ray[4], cbr_ray[5], cbr_ray_sp, cbr_ray_a1, cbr_ray_v[0], cbr_ray_v[1], cbr_ray_v[2], wf(cbr_lens));
+		// check-up: the game's whole set of view tables, twice, so the ones built from each other can be compared
+		static u32 cbr_dumps = 0;
+		if (cbr_ray[5] && cbr_dumps < 2)
+		{
+			cbr_dumps++;
+			for (u32 a : {0xBC6100u, 0xBC6140u, 0xBC6180u, 0xBC6480u, 0xBC6780u, 0xBC6A80u, 0xBC6D80u, 0xBC7080u, 0xBC7380u, 0xBC7680u, 0xBC7980u, 0xBC7C80u, 0xBC7F80u})
+				Console.WriteLn("[TC Wide] Cobra table %06X: %.6g %.6g %.6g %.6g | %.6g %.6g %.6g %.6g | %.6g %.6g %.6g %.6g | %.6g %.6g %.6g %.6g", a,
+					wf(a), wf(a + 4), wf(a + 8), wf(a + 12), wf(a + 16), wf(a + 20), wf(a + 24), wf(a + 28),
+					wf(a + 32), wf(a + 36), wf(a + 40), wf(a + 44), wf(a + 48), wf(a + 52), wf(a + 56), wf(a + 60));
+		}
 		for (u32& c : cbr_ray)
 			c = 0;
 	}
