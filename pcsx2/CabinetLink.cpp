@@ -2595,6 +2595,9 @@ namespace
 	u32 cbr_dbg_sp = 0, cbr_dbg_arg = 0;
 	u32 cbr_ray[6] = {}, cbr_ray_sp = 0, cbr_ray_a1 = 0; // shot-ray step: how far each call got (check-up log)
 	float cbr_ray_v[3] = {};
+	// check-up: what one shot-ray call was given and what it returned (first 40 only)
+	struct CbrRayLog { u32 site = 0, out = 0, mat = 0; float before = 0, after = 0, y = 0; bool open = false; } cbr_rl;
+	u32 cbr_rl_n = 0;
 	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
 	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
 
@@ -2729,6 +2732,19 @@ namespace
 			wide_set(cbr.changed, "Cobra");
 			return;
 		}
+		if (target == 0x142854u || target == 0x1428ECu || target == 0x142A00u || target == 0x142C58u)
+		{
+			if (cbr_rl.open && cbr_rl.site + 8u == target && cbr_rl_n < 40 && wram(cbr_rl.out, 16) && wram(cbr_rl.mat, 64))
+			{
+				cbr_rl_n++;
+				Console.WriteLn("[TC Wide] Cobra ray %u: site=%06X x=%.4f->%.4f y=%.4f out=%.4f,%.4f,%.4f,%.4f matrix row0=%.4f,%.4f,%.4f row2=%.4f,%.4f,%.4f row3=%.2f,%.2f,%.2f changed=%d active=%d",
+					cbr_rl_n, cbr_rl.site, cbr_rl.before, cbr_rl.after, cbr_rl.y, wf(cbr_rl.out), wf(cbr_rl.out + 4), wf(cbr_rl.out + 8), wf(cbr_rl.out + 12),
+					wf(cbr_rl.mat), wf(cbr_rl.mat + 4), wf(cbr_rl.mat + 8), wf(cbr_rl.mat + 32), wf(cbr_rl.mat + 36), wf(cbr_rl.mat + 40),
+					wf(cbr_rl.mat + 48), wf(cbr_rl.mat + 52), wf(cbr_rl.mat + 56), cbr.changed ? 1 : 0, wide_active ? 1 : 0);
+			}
+			cbr_rl.open = false;
+			return;
+		}
 		if (target != 0x105EA0)
 			return;
 		cbr_ray[0]++;
@@ -2759,6 +2775,7 @@ namespace
 			cbr_ray[5]++;
 			wwf(arg1, x + base * (vn_aim_k - 1.f)); // widen the shot ray to match the camera
 		}
+		cbr_rl = CbrRayLog{src, plain(cpuRegs.GPR.n.a2.UL[0]), arg, x, wf(arg1), y, true};
 	}
 
 	void TcEeHookRun(u32 slot)
@@ -2815,7 +2832,7 @@ static void TcWide_GameStart()
 		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::Cobra)
-		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u})
+		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u})
 			TcEeHookAdd(pc);
 	else
 		return; // Time Crisis 3: no widescreen camera known
