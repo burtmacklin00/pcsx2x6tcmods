@@ -1782,6 +1782,7 @@ void TC4LowLatency_Tick()
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
 u32 g_tc_ee_hook_count = 0;
 static bool vn_late_on = false;
+static bool vn_cal_on = false;
 static void TcEeHookAdd(u32 pc)
 {
 	for (u32 i = 0; i < g_tc_ee_hook_count; i++)
@@ -1807,6 +1808,19 @@ void TcLowLatency_GameStart(const char* gameid)
 	g_tc_ee_hook_count = 0;
 	vn_late_on = false;
 	TcMods_GameStart(gameid);
+	vn_cal_on = false;
+	if (gameid && std::strcmp(gameid, "NM00003") == 0)
+	{
+		const char* cal = std::getenv("TC_VN_GUN_CAL");
+		const char* range = std::getenv("TC_VN_GUN_RANGE");
+		const bool keep_game = cal && (cal[0] == 'g' || cal[0] == 'G');
+		const bool camera = range && (range[0] == 'c' || range[0] == 'C');
+		if (!keep_game && !camera)
+		{
+			vn_cal_on = true;
+			TcEeHookAdd(0x1a0770);
+		}
+	}
 	if (!ll_enabled() || !gameid)
 		return;
 	if (std::strcmp(gameid, "NM00003") == 0)
@@ -1823,6 +1837,71 @@ void VnLate_NoteSent(u32 player, u16 x, u16 y)
 		return;
 	std::lock_guard lock(vn_hist_mutex);
 	vn_hist[player][vn_hist_n[player]++ % vn_hist[player].size()] = {x, y};
+}
+
+// Vampire Night keeps a five-point gun calibration (centre and four corner targets) in its saved
+// data and bends every gun reading through it (GunMgrClass::adjustVal_cz, 0x1a0770). This emulator
+// sends the gun position as an exact fraction of the picture, so the right calibration is known:
+// the targets sit at 230/320 and 140/224 of the way from the centre. Put those exact values in
+// place of the saved ones each time the game is about to use them, so the aim is the same on any
+// setup and does not depend on how well somebody shot the targets. Which corner is which is taken
+// from the saved data itself; if that does not look like a calibration, nothing is changed.
+// TC_VN_GUN_CAL=game keeps the game's own saved calibration.
+static void VnCalHook()
+{
+	static bool told[2] = {};
+	if (!eeMem || ll_r(0x1a0770) != 0x27bdffb0)
+		return;
+	const u32 gun = cpuRegs.GPR.n.a1.UL[0] & 0x1FFFFFFFu;
+	if (gun < 0x100000u || gun > LL_RAM - 0x60u)
+		return;
+	auto rf = [&](u32 o) { float f; std::memcpy(&f, eeMem->Main + gun + o, 4); return f; };
+	auto wr = [&](u32 o, float f) { std::memcpy(eeMem->Main + gun + o, &f, 4); };
+	const float cx = rf(0x10), cy = rf(0x14);
+	float px[4], py[4];
+	u32 seen = 0;
+	for (u32 i = 0; i < 4; i++)
+	{
+		px[i] = rf(0x18 + i * 8);
+		py[i] = rf(0x1c + i * 8);
+		if (!std::isfinite(px[i]) || !std::isfinite(py[i]) || px[i] == cx || py[i] == cy)
+			return;
+		seen |= 1u << ((px[i] > cx ? 1 : 0) | (py[i] > cy ? 2 : 0));
+	}
+	if (!std::isfinite(cx) || !std::isfinite(cy) || seen != 0xF)
+		return; // the four corners must lie in four different directions from the centre
+	constexpr float mid = 32767.5f, lo_x = 65535.f * (0.5f - 115.f / 320.f), hi_x = 65535.f * (0.5f + 115.f / 320.f);
+	constexpr float lo_y = 65535.f * (0.5f - 70.f / 224.f), hi_y = 65535.f * (0.5f + 70.f / 224.f);
+	float nx[4], ny[4];
+	bool same = (cx == mid && cy == mid);
+	for (u32 i = 0; i < 4; i++)
+	{
+		nx[i] = px[i] > cx ? hi_x : lo_x;
+		ny[i] = py[i] > cy ? hi_y : lo_y;
+		same = same && nx[i] == px[i] && ny[i] == py[i];
+	}
+	if (same)
+		return;
+	const u32 pl = (gun == 0x425dd0u + 96u) ? 1 : 0;
+	if (!told[pl])
+	{
+		told[pl] = true;
+		Console.WriteLn(Color_StrongGreen, "[VN Gun] Player %u: exact calibration put in place of the saved one. Saved was centre %.0f,%.0f corners %.0f,%.0f %.0f,%.0f %.0f,%.0f %.0f,%.0f; exact is centre %.0f,%.0f x %.0f/%.0f y %.0f/%.0f.",
+			pl + 1, cx, cy, px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], mid, mid, lo_x, hi_x, lo_y, hi_y);
+	}
+	wr(0x10, mid);
+	wr(0x14, mid);
+	for (u32 i = 0; i < 4; i++)
+	{
+		wr(0x18 + i * 8, nx[i]);
+		wr(0x1c + i * 8, ny[i]);
+		// the point half way to the next corner, which the game keeps beside the corners
+		const u32 j = (i + 1) & 3;
+		wr(0x38 + i * 8, (nx[i] + nx[j]) * 0.5f);
+		wr(0x3c + i * 8, (ny[i] + ny[j]) * 0.5f);
+	}
+	wr(0x58, 0.5f);
+	wr(0x5c, 0.5f);
 }
 
 static void VnLateHook()
@@ -2693,6 +2772,11 @@ namespace
 			{
 				if (vn_late_on)
 					VnLateHook();
+			}
+			else if (pc == 0x1a0770)
+			{
+				if (vn_cal_on)
+					VnCalHook();
 			}
 			else if (wide_req)
 				vn_wide_hook(pc);
