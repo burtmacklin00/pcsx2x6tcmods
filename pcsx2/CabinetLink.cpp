@@ -2604,66 +2604,62 @@ namespace
 	u32 cbr_sc_frames = 0, cbr_sc_shots = 0, cbr_sc_frame_no = 0;
 	float cbr_sc_gx = 0, cbr_sc_gy = 0;
 	bool cbr_sc_on = false; // TC_WIDE_TEST=16 turns the after-shot memory search on
+	std::vector<u8> cbr_snap; // memory as it was at the moment of the shot
 	void cbr_scan()
 	{
 		if (!cbr_sc_frames || !eeMem)
 			return;
 		cbr_sc_frames--;
 		cbr_sc_frame_no++;
-		// second search: flat (screen) positions. The explosion shows at three quarters of the gun's
-		// distance from the middle, so look for that number (W) beside a matching up-down number, in
-		// the screen scales the game uses; the right place (R) is only counted.
-		const float gx = cbr_sc_gx, gy = cbr_sc_gy / 0.75f; // the shot value is already times 1.0714
-		const float xbase[3] = {0.f, 320.f, 2048.f};
-		const float ybase[3] = {0.f, 224.f, 2048.f};
-		const float yscale[6] = {224.f, -224.f, 112.f, -112.f, 101.818f, -101.818f};
+		// third search: only numbers that changed since the shot. Looks for (V) a position seen from
+		// the camera that lies along the 4:3 line of the shot, and (F) any flat sideways position at
+		// three quarters of the gun's distance from the middle.
 		const u32 end = wlim() - 16u;
-		u32 shown = 0, right = 0;
+		if (cbr_snap.size() < end + 16u)
+			return;
+		const float gx = cbr_sc_gx, ry = cbr_sc_gy; // ry is already the shot's up-down value
+		const float tx = std::abs(gx) / 2.41421356f, ty = std::abs(ry) / 2.41421356f;
+		const float xbase[3] = {0.f, 320.f, 2048.f};
+		u32 shown = 0, nv = 0, nf = 0;
 		const u8* m = reinterpret_cast<const u8*>(eeMem->Main);
+		const u8* o = cbr_snap.data();
 		for (u32 a = 0x100000u; a < end; a += 4)
 		{
-			float p[2];
-			s32 q[2];
-			std::memcpy(p, m + a, 8);
-			std::memcpy(q, m + a, 8);
-			for (u32 form = 0; form < 2; form++)
+			if (std::memcmp(m + a, o + a, 4) == 0)
+				continue;
+			float p[3];
+			s32 q;
+			std::memcpy(p, m + a, 12);
+			std::memcpy(&q, m + a, 4);
+			const char* kind = nullptr;
+			const float az = std::abs(p[2]);
+			if (az > 0.5f && az < 500.f && std::abs(std::abs(p[0]) / az - tx) < 0.004f * tx + 0.0005f && std::abs(std::abs(p[1]) / az - ty) < 0.01f * ty + 0.002f)
 			{
-				const float x = form ? static_cast<float>(q[0]) * (1.f / 16.f) : p[0];
-				const float y = form ? static_cast<float>(q[1]) * (1.f / 16.f) : p[1];
-				if (!(x > -400.f && x < 2500.f && y > -400.f && y < 2500.f))
-					continue;
-				int kind = 0;
+				kind = "V";
+				nv++;
+			}
+			else
+			{
 				for (u32 i = 0; i < 3 && !kind; i++)
 				{
-					if (std::abs(x - (xbase[i] + 240.f * gx)) < 0.75f)
-						kind = 1;
-					else if (std::abs(x - (xbase[i] + 320.f * gx)) < 0.75f)
-						kind = 2;
+					const float want = xbase[i] + 240.f * gx;
+					if (std::abs(p[0] - want) < 0.5f)
+						kind = "Ff";
+					else if (std::abs(static_cast<float>(q) * (1.f / 16.f) - want) < 0.5f)
+						kind = "Fi";
 				}
-				if (!kind)
-					continue;
-				bool yok = false;
-				for (u32 i = 0; i < 3 && !yok; i++)
-					for (u32 j = 0; j < 6 && !yok; j++)
-						yok = std::abs(y - (ybase[i] + yscale[j] * gy)) < 0.75f;
-				if (!yok)
-					continue;
-				if (kind == 2)
-				{
-					right++;
-					continue;
-				}
-				if (shown < 40)
-				{
-					shown++;
-					const u32 base = a & ~15u;
-					Console.WriteLn("[TC Wide] Cobra flat shot=%u frame=%u W%s at %08X: %.2f,%.2f next %08X %08X before: %08X %08X %08X %08X %08X %08X %08X %08X",
-						cbr_sc_shots, cbr_sc_frame_no, form ? "i" : "f", a, x, y, ll_r(a + 8), ll_r(a + 12),
-						ll_r(base - 32), ll_r(base - 28), ll_r(base - 24), ll_r(base - 20), ll_r(base - 16), ll_r(base - 12), ll_r(base - 8), ll_r(base - 4));
-				}
+				if (kind)
+					nf++;
 			}
+			if (!kind || shown >= 50)
+				continue;
+			shown++;
+			const u32 base = a & ~15u;
+			Console.WriteLn("[TC Wide] Cobra changed shot=%u frame=%u %s at %08X: %.4f,%.4f,%.4f (%08X %08X %08X) before: %08X %08X %08X %08X %08X %08X %08X %08X",
+				cbr_sc_shots, cbr_sc_frame_no, kind, a, p[0], p[1], p[2], ll_r(a), ll_r(a + 4), ll_r(a + 8),
+				ll_r(base - 32), ll_r(base - 28), ll_r(base - 24), ll_r(base - 20), ll_r(base - 16), ll_r(base - 12), ll_r(base - 8), ll_r(base - 4));
 		}
-		Console.WriteLn("[TC Wide] Cobra flat shot=%u frame=%u gun=%.4f,%.4f wrong-place=%u right-place=%u", cbr_sc_shots, cbr_sc_frame_no, cbr_sc_gx, cbr_sc_gy, shown, right);
+		Console.WriteLn("[TC Wide] Cobra changed shot=%u frame=%u gun=%.4f shot-y=%.4f from-camera=%u flat=%u", cbr_sc_shots, cbr_sc_frame_no, gx, ry, nv, nf);
 	}
 	constexpr u32 cbr_slot = 0x59B138, cbr_desc = 0xBCB500, cbr_focal = 0xBCB470;
 	constexpr u32 cbr_vis = 0xBC6780, cbr_proj = 0xBC6A80, cbr_viewport = 0xBC7380, cbr_lens = 0xBC7980;
@@ -2855,7 +2851,7 @@ namespace
 					wf(cbr_rl.mat), wf(cbr_rl.mat + 4), wf(cbr_rl.mat + 8), wf(cbr_rl.mat + 32), wf(cbr_rl.mat + 36), wf(cbr_rl.mat + 40),
 					wf(cbr_rl.mat + 48), wf(cbr_rl.mat + 52), wf(cbr_rl.mat + 56), cbr.changed ? 1 : 0, wide_active ? 1 : 0);
 			}
-			if (cbr_rl.open && cbr_rl.site == 0x1428E4u && target == 0x1428ECu && std::abs(cbr_rl.before) > 0.6f && cbr_sc_on && cbr_sc_shots < 6 && !cbr_sc_frames &&
+			if (cbr_rl.open && cbr_rl.site == 0x1428E4u && target == 0x1428ECu && std::abs(cbr_rl.before) > 0.6f && cbr_sc_on && cbr_sc_shots < 5 && !cbr_sc_frames &&
 				cbr_rl.after != cbr_rl.before && wram(cbr_rl.out, 16) && wram(cbr_rl.mat, 64))
 			{
 				float e[3], u[3], ne = 0, nu = 0;
@@ -2876,10 +2872,15 @@ namespace
 						cbr_sc_e[i] = e[i] * ne;
 						cbr_sc_u[i] = u[i] * nu;
 					}
+					if (eeMem)
+					{
+						cbr_snap.resize(wlim());
+						std::memcpy(cbr_snap.data(), eeMem->Main, wlim());
+					}
 					cbr_sc_shots++;
 					cbr_sc_gx = cbr_rl.before;
 					cbr_sc_gy = cbr_rl.y;
-					cbr_sc_frames = 6;
+					cbr_sc_frames = 4;
 					cbr_sc_frame_no = 0;
 					Console.WriteLn("[TC Wide] Cobra find shot=%u gun x=%.4f camera=%.3f,%.3f,%.3f E=%.4f,%.4f,%.4f U=%.4f,%.4f,%.4f", cbr_sc_shots, cbr_rl.before,
 						cbr_sc_c[0], cbr_sc_c[1], cbr_sc_c[2], cbr_sc_e[0], cbr_sc_e[1], cbr_sc_e[2], cbr_sc_u[0], cbr_sc_u[1], cbr_sc_u[2]);
