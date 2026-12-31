@@ -1980,7 +1980,7 @@ static void VnLateHook()
 //   TC_VN_EXTRA_OUTPUTS=1 Vampire Night: P1_/P2_ Reload and Death output pulses
 //   TC_PEDAL_REVERSE=1    Time Crisis 4: press the pedal to hide (during play only)
 //   TC_NEXT_WEAPON_KEY=k  Time Crisis 4: key that selects the next weapon
-//   TC4_CHAPTER=1..10     Time Crisis 4, one copy only: start from this chapter
+//   TC4_CHAPTER=1..10     Time Crisis 4: start from this chapter (linked copies: give both the same)
 // The Time Crisis 4 next-weapon, ammo refill and chapter code and the Vampire Night ammo/lives
 // values follow Time Crisis 4 Recomp and Vampire Night Recomp by davidptrssvea (GPL-3.0).
 // ---------------------------------------------------------------------------------------------
@@ -2440,12 +2440,15 @@ void TcMods_GameStart(const char* gameid)
 	}
 	const char* role = std::getenv("TC_LINK_ROLE");
 	const char* chap = std::getenv("TC4_CHAPTER");
-	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
+	// (NF) Also allowed in the two linked copies now: the link launcher gives both the same chapter, so both
+	// change their script the same way. Left at 0 (normal start) unless a stage is picked on the menu.
+	(void)role;
+	mods_chapter = (mg == ModGame::TC4 && chap) ? std::atoi(chap) : 0;
 	if (mods_chapter < 1 || mods_chapter > 10)
 		mods_chapter = 0;
 	{
 		const char* c3 = std::getenv("TC3_CHAPTER");
-		mods_tc3_chapter = (mg == ModGame::TC3 && !(role && *role) && c3) ? std::atoi(c3) : 0;
+		mods_tc3_chapter = (mg == ModGame::TC3 && c3) ? std::atoi(c3) : 0;
 		if (mods_tc3_chapter < 1 || mods_tc3_chapter > 10)
 			mods_tc3_chapter = 0;
 		tc3_ch = Tc3ChapterState{};
