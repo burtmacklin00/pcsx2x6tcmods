@@ -2638,6 +2638,40 @@ void TcMods_Tick()
 			sent = true;
 			tc4_chapter(frame, mods_chapter);
 		}
+		// Trial (TC_WIDE_TEST 256): the campaign script opens with "load, wait for the opening sequence
+		// (weapon tutorial, title, briefing, opening scene), start the prologue". While the first load is
+		// still running, turn that wait into a second load wait, so the prologue's play point comes
+		// straight after loading. The script is put back when the chapter change is made or the game ends.
+		{
+			static int trial = -1;
+			if (trial < 0)
+			{
+				const char* t = std::getenv("TC_WIDE_TEST");
+				trial = (t && (std::atoi(t) & 256)) ? 1 : 0;
+			}
+			const u32 t = tc4_cs.task;
+			if (trial && t && (r == -2 || r == -1))
+			{
+				// check-up: where the campaign script is, each time it moves on
+				static u32 last_at = 0, last_part = ~0u, said = 0;
+				const u32 at = ll_r(t + 44), cs = ll_r(0x5acd1c), part = ll_r(cs + 0x2278);
+				if ((at != last_at || part != last_part) && said < 200)
+				{
+					said++;
+					Console.WriteLn("[TC4 Chapter] check: script at %06x, sub %06x/%06x, part %u, phase %u, frame %u.",
+						at, ll_r(t + 16), ll_r(t + 48), part, ll_r(cs + 0x2268), frame);
+				}
+				last_at = at;
+				last_part = part;
+			}
+			if (trial && r == -2 && !sent && tc4_cs.available && t && ll_r(t + 44) == 0x42b09c &&
+				ll_r(0x42b09c) == 0xf3d && ll_r(0x42b0a0) == 0x52829)
+			{
+				ll_w(0x42b0a0, 0x5282a);
+				tc4_cs.replaced = true;
+				Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] Trial: the wait for the opening sequence was taken out of the script.");
+			}
+		}
 		// The game has to reach the prologue's first play point before it can be sent to another chapter.
 		// Run that stretch (tutorial, prologue opening, the chapter's own loading) fast, unseen and silent,
 		// so the player goes from the mode choice straight to the chosen chapter. Never longer than
