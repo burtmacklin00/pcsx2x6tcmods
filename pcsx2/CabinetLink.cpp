@@ -1986,6 +1986,7 @@ namespace
 	const LoProfile* mods_profile = nullptr;
 	bool mods_inf_ammo = false, mods_inf_lives = false, mods_vn_extra = false, mods_pedal_rev = false;
 	int mods_next_vk = 0, mods_chapter = 0;
+	bool mods_chapter_old = false; // TC_WIDE_TEST 512: the earlier way (play into the prologue unseen, then jump)
 	int mods_card_vk = 0; // Cobra: key that puts this cabinet's player card into the card reader
 	std::string mods_card_name;
 	bool mods_card_shoot = false; // Cobra: shooting YES at the card question inserts the card (TC_CARD_SHOOT=0 turns it off)
@@ -2143,6 +2144,56 @@ namespace
 		return 0;
 	}
 
+	// Start straight on a chosen chapter: the Time Crisis 4 PC port's launcher method (its
+	// system256/tc4-link/chapters.py, GPL-3.0), done in memory once the game's data is loaded and long
+	// before a game is started. The campaign script's opening jump is pointed at a copy of the game's own
+	// short loading sequence, placed so that it runs straight into the chosen chapter's play command; the
+	// tutorial, prologue and opening scenes are never started. Returns true once the script is changed.
+	bool tc4_start_patch(int index)
+	{
+		u8* ram = eeMem->Main;
+		u32 hash = 2166136261u;
+		for (u32 i = 0; i < tc4_cmd_bytes; ++i)
+			hash = (hash ^ ram[tc4_first_cmd + i]) * 16777619u;
+		if (hash != 0xe3bdf09bu) // not the untouched script (not loaded yet, another version, or already changed)
+			return false;
+		const Tc4Chapter& ch = tc4_chapters[index - 1];
+		u32 end = ch.end;
+		if (ll_r(end - 12) != ch.stage || ll_r(end - 8) != ch.area || ll_r(end - 4) != ch.phase ||
+			ll_r(0x42bb7c) != 0x58 || ll_r(0x435434) != 0x8012d || ll_r(0x434f88) != 0x72adf)
+			return false;
+		u32 entry[24];
+		u32 words = 19;
+		std::memcpy(entry, ram + 0x42b1c4, 76);
+		if (ch.phase == 2)
+		{
+			// the final battle normally starts inside the area before it: take the play command along
+			std::memcpy(entry + 19, ram + 0x42b210, 20);
+			words = 24;
+			end = 0x42b7a4;
+		}
+		entry[4] = ch.stage, entry[5] = ch.area, entry[6] = 0;
+		entry[9] = ch.stage, entry[10] = ch.area, entry[11] = ch.phase;
+		entry[16] = ch.stage, entry[17] = ch.area, entry[18] = ch.phase;
+		u32 begin = end - words * 4;
+		std::memcpy(ram + begin, entry, words * 4);
+		for (u32 i = 0; i < ch.part; ++i)
+		{
+			begin -= 8;
+			ll_w(begin, 0x29);
+			ll_w(begin + 4, 0x57);
+		}
+		const u16 jump = static_cast<u16>((begin - 0x42ae34) / 4);
+		std::memcpy(ram + 0x42ae16, &jump, 2);
+		ll_w(0x42bb7c, ((ch.stage - 1) << 16) | 0x58);
+		ll_w(0x435434, 0x80000 + ch.group);
+		ll_w(0x434f88, ch.pair);
+		ll_w(0x434f8c, ch.pair + 1);
+		ll_w(0x434f90, ch.pair);
+		ll_w(0x434f94, ch.pair + 1);
+		return true;
+	}
+
 	// Time Crisis 4: select the next of the four regular weapons (the recomp's CampaignInput, weapon part).
 	void tc4_next_weapon()
 	{
@@ -2232,6 +2283,10 @@ void TcMods_GameStart(const char* gameid)
 	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
 	if (mods_chapter < 1 || mods_chapter > 10)
 		mods_chapter = 0;
+	{
+		const char* t = std::getenv("TC_WIDE_TEST");
+		mods_chapter_old = t && (std::atoi(t) & 512);
+	}
 	TcWide_GameStart();
 	if (mods_inf_ammo || mods_inf_lives || mods_vn_extra || mods_pedal_rev || mods_next_vk || mods_chapter)
 		Console.WriteLn(Color_StrongGreen, "[TC Mods] Options on: %s%s%s%s%s%s", mods_inf_ammo ? "infinite ammo, " : "", mods_inf_lives ? "infinite lives, " : "",
@@ -2627,7 +2682,14 @@ void TcMods_Tick()
 #endif
 
 	// ---- Time Crisis 4: start from a chosen chapter (one copy only) ----
-	if (mods_chapter && tc4_code_ok())
+	if (mods_chapter && tc4_code_ok() && !mods_chapter_old)
+	{
+		// once a second until it takes (and again if the game ever reloads its data)
+		static u32 wait = 0;
+		if ((wait++ % 60) == 0 && tc4_start_patch(mods_chapter))
+			Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] The game will start straight on chapter %d.", mods_chapter);
+	}
+	else if (mods_chapter && tc4_code_ok())
 	{
 		static u32 frame = 0, hidden = 0;
 		static bool sent = false;
