@@ -399,6 +399,7 @@ bool ACCardReader::DeleteCard(const std::string& dir, std::string_view name, Err
 static std::atomic<u16> s_port_out{0}; // EXCARD reader latch: bit7 routes the UART to reader 2 (read by the UI too)
 static std::atomic<u8> s_presence{0}; // bit0 card on reader 1, bit1 card on reader 2
 static std::atomic<u8> s_ic_cards[2] = {}; // native IC: cards on each reader
+static std::atomic<u32> s_sanwa_from_game{0}, s_sanwa_to_game{0}; // check-up (NF): bytes each way since the game started
 static std::atomic<bool> s_sanwa_held{false}; // the Sanwa mech holds a card: only the game can eject it (read by the UI too)
 
 // The card lock: latch bit 1 / bit 3 for reader 1 / 2, as SDBZ's driver drives it (card_driver.c
@@ -721,9 +722,13 @@ public:
 
 	void TxByte(u8 value) override
 	{
+		// check-up (NF): how much the game talks to the reader
+		if (s_sanwa_from_game.fetch_add(1, std::memory_order_relaxed) == 0)
+			Console.WriteLn(Color_StrongGreen, "CARDRW: the game has started talking to the card reader.");
 		m_rx.push_back(value);
 		std::vector<u8> tx;
 		m_core.Feed(m_rx, tx);
+		s_sanwa_to_game.fetch_add(static_cast<u32>(tx.size()), std::memory_order_relaxed);
 		m_wire.insert(m_wire.end(), tx.begin(), tx.end());
 	}
 
@@ -835,6 +840,8 @@ std::unique_ptr<ACUARTDevice> ACCardReader::CreateDevice(const std::string& seri
 	s_presence = 0;
 	s_ic_cards[0] = s_ic_cards[1] = 0;
 	s_sanwa_held = false;
+	s_sanwa_from_game = 0;
+	s_sanwa_to_game = 0;
 	{
 		std::unique_lock lock(s_status_mutex);
 		s_status = {};
@@ -947,6 +954,8 @@ bool ACCardReader::InsertCard(u32 slot, std::span<const std::string> paths)
 		s_sanwa->card = paths[0];
 		s_sanwa->Core().SetInserted(true);
 		SetStatusCard(slot, names);
+		Console.WriteLn("CARDRW: so far the game has sent the reader %u bytes and been sent %u.",
+			s_sanwa_from_game.load(std::memory_order_relaxed), s_sanwa_to_game.load(std::memory_order_relaxed));
 	}
 	else
 		return false;
