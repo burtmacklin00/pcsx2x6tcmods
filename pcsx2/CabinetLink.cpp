@@ -3090,6 +3090,8 @@ namespace
 	bool vn_hud_edges = true; // TC_WIDE_TEST 1024 keeps every HUD piece in the middle instead
 	u32 vn_place_n[3] = {}; // check-up: pieces put left, middle, right
 	u32 vn_edge_said = 0;
+	u64 vn_run_tick = 0; // the piece drawn just before this one: same frame, its height on screen, right end, where it went
+	float vn_run_y = 0.f, vn_run_hi = 0.f, vn_run_place = 1.f;
 	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
 	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
 	float wide_envf(const char* name, float def, float lo, float hi)
@@ -3205,22 +3207,46 @@ namespace
 							// players' own gauges (ammo, life, reload and join prompts): put those against the
 							// screen edges. Everything else stays together in the middle. (Layout is 640 wide.)
 							float place = 1.f; // 0 = left edge, 1 = middle, 2 = right edge
-							// Only while a game is being played and only in the lower third of the picture (the "1p"
-							// label, the other player's join prompt): text is drawn a letter at a time, and on the
-							// title and warning screens this rule pulled words apart to the two sides.
-							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f && ylo >= 300.f)
+							// Only while a game is being played: text is drawn a letter at a time, and on the title
+							// and warning screens an edge rule pulled words apart to the two sides.
+							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f)
 							{
-								if (hi <= 215.f)
-									place = 0.f;
-								else if (lo >= 425.f)
-									place = 2.f;
+								// a piece that carries straight on from the one before (the next letter of a word,
+								// the next tile of a picture) goes wherever that one went, so words stay whole
+								const bool run = vn_run_tick == wide_tick && std::abs(ylo - vn_run_y) < 3.f && lo >= vn_run_hi - 6.f && lo <= vn_run_hi + 48.f;
+								if (run)
+									place = vn_run_place;
+								else if (ylo >= 300.f)
+								{
+									// lower third: the players' own gauges ("1p", the other player's join prompt)
+									// go against the screen edges, with the ammo and life models
+									if (hi <= 215.f)
+										place = 0.f;
+									else if (lo >= 425.f)
+										place = 2.f;
+								}
+								else
+								{
+									// higher up: pop-ups that belong to one player (RELOAD and the like) are laid out
+									// around the middle of that player's half of a 4:3 screen; put them around the
+									// middle of that player's half of the wide screen. Anything starting nearer the
+									// centre is centred text and stays in the middle.
+									if (lo < 160.f)
+										place = 0.5f;
+									else if (lo >= 330.f)
+										place = 1.5f;
+								}
+								vn_run_tick = wide_tick;
+								vn_run_y = ylo;
+								vn_run_hi = hi;
+								vn_run_place = place;
 							}
-							if (place != 1.f && vn_edge_said < 16)
+							if (place != 1.f && vn_edge_said < 40)
 							{
 								vn_edge_said++;
-								Console.WriteLn("[TC Wide] Vampire Night piece put at the %s edge: x %.1f..%.1f y %.1f..%.1f.", place == 0.f ? "left" : "right", lo, hi, ylo, yhi);
+								Console.WriteLn("[TC Wide] Vampire Night piece placed %.1f (0 left edge, 1 middle, 2 right edge): x %.1f..%.1f y %.1f..%.1f.", place, lo, hi, ylo, yhi);
 							}
-							vn_place_n[static_cast<int>(place)]++;
+							vn_place_n[place < 0.75f ? 0 : place > 1.25f ? 2 : 1]++;
 							fpuRegs.fpr[4].f += width * vn_hud_k * place;
 						}
 						if (vn_size_said < 40 && std::isfinite(lo) && std::isfinite(hi))
