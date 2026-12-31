@@ -2917,11 +2917,65 @@ D3D_SHADER_MACRO* GSDevice11::ShaderMacro::GetPtr()
 
 #include "Tc4WideHud.inl"
 
+// The earlier, simpler rule, kept for the compare key (g_tc4_hud_mode 1).
+// TC mods (NF): Time Crisis 4 true 16:9. The game's camera shows more to the sides, but its flat
+// pictures (gauges, score, prompts, captions) are laid out for a 4:3 screen, so stretched over a
+// wide picture they came out a third too wide. Draw each of them at three quarters width and put
+// it where it belongs: corner gauges against the screen edges, everything else in the middle.
+// The rules for telling the pieces apart follow the Time Crisis 4 PC port.
+static void Tc4WideHudSimple(GSHWDrawConfig& c)
+{
+	if (!c.verts || !c.nverts || (!c.rt && !c.ds) || !c.tex || c.pal || !c.ps.fst)
+		return;
+	if (c.tex->GetType() != GSTexture::Type::Texture)
+		return; // a picture the game drew earlier (light, feedback, final colour), not a HUD piece
+	const GSVector2i size = c.tex->GetSize();
+	const GSVector2i surface = (c.rt ? c.rt : c.ds)->GetSize();
+	const int scale = std::max(1, static_cast<int>(std::lround(surface.x * c.cb_vs.vertex_scale.x * 8.0)));
+	constexpr float sx = 0.75f;
+	const int width = 640 * scale, edge = static_cast<int>(std::lround(width * (1.f - sx) * .5f));
+	const GSVector4i clip = c.scissor, area = c.drawarea;
+	if (clip.z > width || size.y > 256 || size.x > 512 || edge <= 0)
+		return;
+	// the game draws either 224-line fields or 448-line frames; work in field lines either way
+	const int vs = (clip.w > 300 * scale) ? 2 * scale : scale;
+	if (clip.z < width && clip.w <= 128 * vs && clip.z <= 512 * scale)
+		return; // small working surfaces
+	if (c.nverts == 16 && size.x == 512 && size.y == 256)
+		return; // the zoom scope overlay covers the whole picture
+	if (area.x <= scale && area.z >= width - scale && area.y <= vs && area.w >= 222 * vs)
+		return; // anything else that covers the whole picture
+	int off = edge;
+	const bool top_or_bottom = (area.w <= 60 * vs || area.y >= 185 * vs);
+	if (area.z <= 240 * scale && top_or_bottom)
+		off = 0;
+	if (area.x >= 470 * scale && top_or_bottom)
+		off = edge * 2;
+	auto& v = c.cb_vs;
+	const float centre = static_cast<float>(off) / edge * 5120.f * v.vertex_scale.x;
+	v.vertex_scale.x *= sx;
+	v.vertex_offset.x = (v.vertex_offset.x - 1.f) * sx + 1.f - (1.f - sx) * centre;
+	const auto map = [&](int a) { return off + static_cast<int>(a * sx); };
+	c.scissor.x = map(clip.x);
+	c.scissor.z = map(clip.z + 1);
+	c.drawarea.x = map(area.x);
+	c.drawarea.z = map(area.z + 1);
+}
+
+
 void GSDevice11::RenderHW(GSHWDrawConfig& config)
 {
 	// Time Crisis 4 in its true 16:9 view only; every other game and view goes straight through.
 	if (g_tc4_wide_hud.load(std::memory_order_relaxed) && !tc4wide::replaying)
 	{
+		if (g_tc4_hud_mode.load(std::memory_order_relaxed) == 1)
+		{
+			GSHWDrawConfig draw = config;
+			Tc4WideHudSimple(draw);
+			RenderHWInner(draw);
+			config.colclip_update_area = draw.colclip_update_area;
+			return;
+		}
 		if (tc4wide::scopeSurround(config, [this](GSHWDrawConfig& d) { RenderHW(d); }))
 			return;
 		if (tc4wide::continueMeter(config, [this](GSHWDrawConfig& d) { RenderHW(d); }))

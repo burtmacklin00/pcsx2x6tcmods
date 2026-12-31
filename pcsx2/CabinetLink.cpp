@@ -1782,6 +1782,7 @@ void TC4LowLatency_Tick()
 // moment ago, so nothing is written unless the game's data is in the expected form.
 // ---------------------------------------------------------------------------------------------
 std::atomic<bool> g_tc4_wide_hud{false};
+std::atomic<int> g_tc4_hud_mode{0};
 std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
@@ -2587,6 +2588,29 @@ void TcMods_Tick()
 			mods_insert_card();
 		}
 		card_was = down;
+	}
+
+	// ---- Time Crisis 4 true 16:9: compare key (TC_WIDE_TEST 128). K switches between the PC port's full
+	// handling (two beeps) and the simpler keep-shape rule (one beep) so the two can be seen back to back.
+	{
+		static int compare = -1;
+		if (compare < 0)
+		{
+			const char* t = std::getenv("TC_WIDE_TEST");
+			compare = (t && (std::atoi(t) & 128)) ? 1 : 0;
+		}
+		static bool was = false;
+		const bool down = compare && (GetAsyncKeyState('K') & 0x8000) != 0;
+		if (down && !was && g_tc4_wide_hud.load(std::memory_order_relaxed))
+		{
+			const int m = g_tc4_hud_mode.load(std::memory_order_relaxed) ? 0 : 1;
+			g_tc4_hud_mode.store(m, std::memory_order_relaxed);
+			Console.WriteLn(Color_StrongGreen, "[TC Wide] Compare key: now using the %s.", m ? "simpler keep-shape rule" : "PC port's full handling");
+			Beep(m ? 700 : 1100, 60);
+			if (!m)
+				Beep(1100, 60);
+		}
+		was = down;
 	}
 
 	// ---- Time Crisis 4: next weapon key ----
