@@ -55,11 +55,31 @@ bool cinema(GSHWDrawConfig& config, Submit submit)
 				return true; // one of the two black bars
 		}
 	}
-	if (!config.tex || !config.verts || !config.rt || config.pal || config.nverts != 4 || config.ps.fst)
+	if (!config.tex || !config.verts || !config.rt)
 		return false;
 	const GSVector2i t = config.tex->GetSize(), s = config.rt->GetSize();
 	const GSVector4i a = config.drawarea;
 	const int k = s.x / 640;
+	// check-up (the first try changed nothing): every large picture drawn across the whole width, once each,
+	// so the movie's draw can be picked out and the test below corrected for this emulator
+	if (k >= 1 && t.x >= 512 && a.z - a.x >= 600 * k)
+	{
+		static std::vector<u64> seen;
+		const u64 id = (static_cast<u64>(t.x) << 48) ^ (static_cast<u64>(t.y) << 32) ^ (static_cast<u64>(s.y / k) << 20) ^ (static_cast<u64>(a.y / k) << 10) ^
+			static_cast<u64>(a.w / k) ^ (static_cast<u64>(config.nverts) << 60) ^ (config.ps.fst ? 1ull << 59 : 0) ^ (config.pal ? 1ull << 58 : 0);
+		bool known = false;
+		for (u64 x : seen)
+			known |= x == id;
+		if (!known && seen.size() < 40)
+		{
+			seen.push_back(id);
+			Console.WriteLn("[TC Wide] Cobra wide picture: tex=%dx%d verts=%u flat=%d pal=%d target=%dx%d (x%d) area=%d,%d,%d,%d scissor=%d,%d,%d,%d",
+				t.x, t.y, config.nverts, config.ps.fst ? 1 : 0, config.pal ? 1 : 0, s.x / k, s.y / k, k, a.x / k, a.y / k, a.z / k, a.w / k,
+				config.scissor.x / k, config.scissor.y / k, config.scissor.z / k, config.scissor.w / k);
+		}
+	}
+	if (config.pal || config.nverts != 4 || config.ps.fst)
+		return false;
 	if (k < 1 || k > 8 || s.x != 640 * k || s.y != 224 * k || config.scissor.y != 0 || config.scissor.w != s.y)
 		return false;
 	if (!(t.x == 640 && t.y == 320 && a.x == 0 && a.z == s.x && a.y >= 29 * k && a.y <= 33 * k && a.w >= 191 * k && a.w <= 195 * k))
