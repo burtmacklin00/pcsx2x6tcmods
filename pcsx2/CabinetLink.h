@@ -81,7 +81,12 @@ extern std::atomic<int> g_tc4_hud_mode; // 0 = the PC port's full handling, 1 = 
 // g_tc4_wide_req is true for the whole session when Time Crisis 4 runs with the wide view asked for.
 extern std::atomic<u64> g_tc4_tick, g_tc4_cam_frame, g_tc4_epoch;
 extern std::atomic<bool> g_tc4_wide_req;
-extern std::atomic<bool> g_tc3_wide; // Time Crisis 3's true 16:9 view is on right now
+extern std::atomic<bool> g_tc3_wide;
+// Cobra true 16:9 check-up: when and where the last shot was fired (gun position 0..1 across the picture),
+// so the renderer can list what the game draws right after it. g_cbr_probe is on only in Cobra's wide view.
+extern std::atomic<bool> g_cbr_probe;
+extern std::atomic<u64> g_cbr_shot_tick;
+extern std::atomic<float> g_cbr_shot_x, g_cbr_shot_y; // Time Crisis 3's true 16:9 view is on right now
 // Gun tracker search (TC_GUN_SCAN=1): finds where the running game keeps the gun position, by
 // comparing memory at six still gun positions. Called with player 1's position as a fraction of the picture.
 void TcGunScan_Note(float dx, float dy);

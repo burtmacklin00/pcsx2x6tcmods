@@ -1787,6 +1787,9 @@ std::atomic<bool> g_tc4_chapter_skip{false};
 std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
 std::atomic<bool> g_tc3_wide{false};
+std::atomic<bool> g_cbr_probe{false};
+std::atomic<u64> g_cbr_shot_tick{0};
+std::atomic<float> g_cbr_shot_x{0.5f}, g_cbr_shot_y{0.5f};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
 u32 g_tc_ee_hook_count = 0;
 static bool vn_late_on = false;
@@ -2501,6 +2504,12 @@ void TcCard_Trigger(bool down)
 	static bool was = false;
 	const bool pulled = down && !was;
 	was = down;
+	if (pulled && mg == ModGame::Cobra)
+	{
+		g_cbr_shot_x.store(gs_dx.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		g_cbr_shot_y.store(gs_dy.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		g_cbr_shot_tick.store(g_tc4_tick.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	}
 	if (!pulled || mg != ModGame::Cobra || !mods_card_shoot || mods_card_name.empty())
 		return;
 	// only while the game is asking for a card, and only for a shot on the left (YES) half of the picture
@@ -2758,6 +2767,7 @@ namespace
 		wide_active = on;
 		g_tc4_wide_hud.store(on && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
 		g_tc3_wide.store(on && mg == ModGame::TC3 && wide_hud_fix, std::memory_order_relaxed);
+		g_cbr_probe.store(on && mg == ModGame::Cobra, std::memory_order_relaxed);
 		g_tc4_epoch.fetch_add(1, std::memory_order_relaxed);
 		static int said = 0;
 		if (said++ < 40)
@@ -3403,7 +3413,8 @@ static void TcWide_GameStart()
 		g_tc4_wide_hud.store(false, std::memory_order_relaxed);
 		g_tc3_wide.store(false, std::memory_order_relaxed);
 		// (this used to test wide_req, which is only set further down, so the fingerprints were never taken)
-		g_tc4_wide_req.store((mg == ModGame::TC4 || mg == ModGame::TC3) && wide_hud_fix, std::memory_order_relaxed);
+		g_cbr_probe.store(false, std::memory_order_relaxed);
+		g_tc4_wide_req.store((mg == ModGame::TC4 || mg == ModGame::TC3 || mg == ModGame::Cobra) && wide_hud_fix, std::memory_order_relaxed);
 	}
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
 	{
