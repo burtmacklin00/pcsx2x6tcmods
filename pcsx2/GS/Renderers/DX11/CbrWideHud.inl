@@ -55,7 +55,8 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	// the wide camera does not reach, so it was drawn three quarters of the way out from the middle of the
 	// screen to the crosshair (found by listing what is drawn after a shot: this picture sat at the burst's
 	// spot, the small spark at the crosshair). Slide the whole burst sideways onto the crosshair.
-	if (!config.ps.fst && key == 0x1cb9267eu && tsize.x == 32 && tsize.y == 32 && config.rt)
+	// (0x1f0f46d2 is the right-hand player's blue burst: same picture size, same wrong spot in the after-shot list.)
+	if (!config.ps.fst && (key == 0x1cb9267eu || key == 0x1f0f46d2u) && tsize.x == 32 && tsize.y == 32 && config.rt)
 	{
 		int lo = 65536, hi = -1;
 		for (u32 i = 0; i < config.nverts; i++)
