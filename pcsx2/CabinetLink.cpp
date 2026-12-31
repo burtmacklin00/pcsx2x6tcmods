@@ -3258,6 +3258,17 @@ namespace
 								vn_run_hi = hi;
 								vn_run_place = place;
 							}
+							else if (vn_hud_edges && vn_playing() && vn_hud_shown() && std::isfinite(lo) && std::isfinite(hi) && ylo < 100.f)
+							{
+								// Wide pieces along the top (a boss's life bar frame): its fill and name are narrow
+								// pieces that go to the edge by the rule above, so the frame was left behind in the
+								// middle and the bar came apart. A wide top piece that sits against one side of the
+								// 4:3 layout goes to that edge with the rest of its bar.
+								if (lo >= 200.f && hi >= 560.f)
+									place = 2.f;
+								else if (lo <= 80.f && hi <= 440.f)
+									place = 0.f;
+							}
 							if (place != 1.f && vn_edge_said < 40)
 							{
 								vn_edge_said++;
