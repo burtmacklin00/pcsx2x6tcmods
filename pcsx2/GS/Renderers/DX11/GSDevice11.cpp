@@ -2992,8 +2992,6 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
 		}
 		return;
 	}
-	if (g_cbr_wide_req.load(std::memory_order_relaxed) && cbrhud::cinema(config, [this](GSHWDrawConfig& d) { RenderHWInner(d); }))
-		return;
 	if (g_cbr_probe.load(std::memory_order_relaxed))
 	{
 		cbrprobe::note(config);
