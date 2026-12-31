@@ -2821,6 +2821,9 @@ namespace
 	constexpr u32 tc3_jal(u32 target) { return 0x0c000000u | (target >> 2); }
 	constexpr u32 TC3_D = 0xc00;
 	u32 tc3_n[4] = {}; // check-up: camera, shot ray, impact, other
+	u32 tc3_ray[2] = {}, tc3_ray_a1 = 0, tc3_ray_z = 0; // check-up: ray calls from the shot code, readable
+	float tc3_ray_x = 0.f;
+	u32 tc3_ray_other = 0, tc3_ray_other_src = 0; // the same routine called from elsewhere
 	bool tc3_code_ok()
 	{
 		return ll_r(0x201608) == tc3_jal(0x20dfa0) && ll_r(0x206270) == tc3_jal(0x202900) &&
@@ -2871,15 +2874,31 @@ namespace
 			// the game turns the gun position into a ray into the scene: widen it to match the camera
 			if (src != 0x15c3f8 && src != 0x15c528 && src != 0x15c588 && src != 0x15c614 && src != 0x15c830 &&
 				src != 0x15c888 && src != 0x10d904)
+			{
+				tc3_ray_other++;
+				tc3_ray_other_src = src;
 				return;
-			const u32 p = cpuRegs.GPR.n.a1.UL[0] & 0x1FFFFFFFu;
-			if (p < 0x100000u || p > 0x3fffff0u || p > wlim() - 16 || (p & 3u))
+			}
+			// The ray is a temporary of the caller's and may sit outside the plain main memory range
+			// (first try: no ray was ever changed), so read it the way the game itself would.
+			const u32 p = cpuRegs.GPR.n.a1.UL[0];
+			tc3_ray[0]++;
+			tc3_ray_a1 = p;
+			if (p < 0x100000u || (p & 3u))
 				return;
-			const float x = wf(p);
-			if (ll_r(p + 8) == 0xc01a827au && x >= -1.5f && x <= 1.5f)
+			const u32 xb = memRead32(p), z = memRead32(p + 8);
+			float x;
+			std::memcpy(&x, &xb, 4);
+			tc3_ray_z = z;
+			tc3_ray_x = x;
+			tc3_ray[1]++;
+			if (z == 0xc01a827au && x >= -1.5f && x <= 1.5f)
 			{
 				tc3_n[1]++;
-				wwf(p, x / wide_k);
+				const float wide = x / wide_k;
+				u32 wb;
+				std::memcpy(&wb, &wide, 4);
+				memWrite32(p, wb);
 			}
 		}
 		else if (pc == 0x209e40 && src == 0x17b2a0)
@@ -3487,10 +3506,12 @@ static void TcWide_Tick()
 		{
 			wdiag.shown++;
 			const u32 ptr = ll_r(0x187d960 - TC3_D);
-			Console.WriteLn("[TC Wide] check (Time Crisis 3): code_ok=%d wide=%d flags=%08X scene=%X camera=%u shot_ray=%u impact=%u lens=%.2f",
+			Console.WriteLn("[TC Wide] check (Time Crisis 3): code_ok=%d wide=%d flags=%08X scene=%X camera=%u shot_ray=%u impact=%u lens=%.2f ray_calls=%u readable=%u last a1=%08X z=%08X x=%.4f other_callers=%u last=%06X",
 				ok ? 1 : 0, wide_active ? 1 : 0, ll_r(0x1df5674 - TC3_D), (ptr >= 0x100000u && ptr <= 0x1fffffcu) ? ll_r(ptr) : 0u,
-				tc3_n[0], tc3_n[1], tc3_n[2], wf(0x1dd1594 - TC3_D));
+				tc3_n[0], tc3_n[1], tc3_n[2], wf(0x1dd1594 - TC3_D), tc3_ray[0], tc3_ray[1], tc3_ray_a1, tc3_ray_z, tc3_ray_x, tc3_ray_other, tc3_ray_other_src);
+			tc3_ray_other = 0;
 			tc3_n[0] = tc3_n[1] = tc3_n[2] = 0;
+			tc3_ray[0] = tc3_ray[1] = 0;
 		}
 	}
 	if (mg == ModGame::TC4 && wide_active)
