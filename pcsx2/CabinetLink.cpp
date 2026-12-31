@@ -2009,6 +2009,15 @@ namespace
 	}
 	bool vn_code_ok() { return ll_r(0x1a0370) == 0x27bdff90; }
 	bool vn_playing() { return (ll_r(0x3cc264) & 0xFFFF) == 6; }
+	// GameScreenMgr -> mode: 2 (and 4, blinking) is normal play with the gauges on screen
+	bool vn_hud_shown()
+	{
+		const u32 mgr = ll_r(0x207790) & 0x1FFFFFFFu;
+		if (mgr < 0x100000u || mgr > LL_RAM - 8)
+			return false;
+		const u8 mode = eeMem->Main[mgr + 4];
+		return mode == 2 || mode == 4;
+	}
 	bool vn_active(u32 seat) { return eeMem->Main[0x423916 + seat * 22] == 1; }
 
 	// ---- Time Crisis 4 chapter select (solo path of the recomp's tc4chapter) ----
@@ -3209,7 +3218,10 @@ namespace
 							float place = 1.f; // 0 = left edge, 1 = middle, 2 = right edge
 							// Only while a game is being played: text is drawn a letter at a time, and on the title
 							// and warning screens an edge rule pulled words apart to the two sides.
-							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f)
+							// ...and only while the game is showing its own gauges (its screen task in mode 2 or 4, the
+							// same test its life display uses): in story scenes the captions, which are also drawn in
+							// pieces from the left, were being taken for a left-hand player's label and moved over.
+							if (vn_hud_edges && vn_playing() && vn_hud_shown() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f)
 							{
 								// a piece that carries straight on from the one before (the next letter of a word,
 								// the next tile of a picture) goes wherever that one went, so words stay whole
