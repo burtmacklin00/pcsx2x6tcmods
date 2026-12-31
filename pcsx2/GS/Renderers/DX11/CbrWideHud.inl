@@ -46,6 +46,42 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	const GSVector4i area = config.drawarea, clip = config.scissor;
 	if (k < 1 || k > 8 || std::abs(ratio - k) >= .02)
 		return false;
+	// The orange shot burst. The game places it from the gun position with a calculation of its own that
+	// the wide camera does not reach, so it was drawn three quarters of the way out from the middle of the
+	// screen to the crosshair (found by listing what is drawn after a shot: this picture sat at the burst's
+	// spot, the small spark at the crosshair). Slide the whole burst sideways onto the crosshair.
+	if (!config.ps.fst && key == 0x1cb9267eu && tsize.x == 32 && tsize.y == 32 && config.rt)
+	{
+		int lo = 65536, hi = -1;
+		for (u32 i = 0; i < config.nverts; i++)
+		{
+			const int x = config.verts[i].XYZ.X;
+			lo = std::min(lo, x);
+			hi = std::max(hi, x);
+		}
+		const auto& v0 = config.cb_vs;
+		const float cn = (lo + hi) * 0.5f * v0.vertex_scale.x - v0.vertex_offset.x; // -1 left edge .. +1 right edge
+		const float move = cn * (1.f / sx - 1.f);
+		static u32 said = 0;
+		if (said < 12)
+		{
+			said++;
+			Console.WriteLn("[TC Wide] Cobra burst moved from %.3f to %.3f across (verts %u).", (cn + 1.f) * .5f, (cn + move + 1.f) * .5f, config.nverts);
+		}
+		if (std::isfinite(move) && std::abs(cn) <= 1.2f)
+		{
+			GSHWDrawConfig d = config;
+			d.cb_vs.vertex_offset.x -= move;
+			const int px = static_cast<int>(std::lround(move * surface.x * .5f));
+			d.drawarea.x = std::clamp(area.x + px - 2, clip.x, clip.z);
+			d.drawarea.z = std::clamp(area.z + px + 2, clip.x, clip.z);
+			if (d.drawarea.z <= d.drawarea.x)
+				return true;
+			submit(d);
+			config.colclip_update_area = d.colclip_update_area;
+			return true;
+		}
+	}
 	if (!config.ps.fst)
 	{
 		if (config.pal || !config.rt || config.nverts < 3 || config.verts[0].XYZ.Z <= 600000u || !key || !is_cockpit(key, tsize) ||
