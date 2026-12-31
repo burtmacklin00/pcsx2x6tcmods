@@ -3248,7 +3248,10 @@ namespace
 									// and stays in the middle.
 									// (The user checked 4:3: RELOAD starts right above the top of that player's ammo
 									// column, so these move out by the same amount as the ammo and life, not half.)
-									if (lo < 160.f)
+									// (A piece that starts on the left but reaches past the middle is the first tile of
+									// something centred, such as a long bar across the top: that stays in the middle, and
+									// the tiles that follow it stay with it.)
+									if (lo < 160.f && hi <= 310.f)
 										place = 0.f;
 									else if (lo >= 330.f)
 										place = 2.f;
@@ -3257,17 +3260,6 @@ namespace
 								vn_run_y = ylo;
 								vn_run_hi = hi;
 								vn_run_place = place;
-							}
-							else if (vn_hud_edges && vn_playing() && vn_hud_shown() && std::isfinite(lo) && std::isfinite(hi) && ylo < 100.f)
-							{
-								// Wide pieces along the top (a boss's life bar frame): its fill and name are narrow
-								// pieces that go to the edge by the rule above, so the frame was left behind in the
-								// middle and the bar came apart. A wide top piece that sits against one side of the
-								// 4:3 layout goes to that edge with the rest of its bar.
-								if (lo >= 200.f && hi >= 560.f)
-									place = 2.f;
-								else if (lo <= 80.f && hi <= 440.f)
-									place = 0.f;
 							}
 							if (place != 1.f && vn_edge_said < 40)
 							{

@@ -15,6 +15,8 @@ static bool is_hud(unsigned key)
 		case 0x6b6f1b3fu: case 0x02f64734u: case 0x0dd10985u: case 0xf79a0e11u: case 0x9f418007u: case 0x0d022ea7u:
 		case 0xe2b0eaedu: case 0x1befa01bu: case 0x54da077cu: case 0xa1fe60cbu: case 0x06834ae5u: case 0x72c91bdcu:
 		case 0x9bb28965u: case 0xb74ca792u: case 0xc33d251du: case 0xa5b2c4c7u: case 0x14dae969u: case 0xb7e917c5u:
+		case 0x80219e89u: // (NF) a boss's life bar fill: not in the port's list, so it was stretched out of its frame
+		case 0xa2b1c0b0u: // (NF) a text piece inside the bottom HUD row that was not in the list either
 			return true;
 		default:
 			return false;
@@ -111,7 +113,10 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 				key, tsize.x, tsize.y, config.pal ? 1 : 0, config.nverts, area.x / k, area.y / k, area.z / k, area.w / k, surface.x / k, surface.y / k,
 				is_hud(key) ? 1 : 0);
 	}
-	if (!key || !is_hud(key) || config.pal || clip.x < 0 || clip.z > 640 * k || clip.y < 0 || clip.w > 224 * k || clip.z <= clip.x ||
+	// (NF) Top right corner, where a boss's life bar is: any small flat picture there is part of that group
+	// even if its texture is not in the list, so no layer of the bar is left stretched while the rest moves.
+	const bool top_right = area.y >= 0 && area.w <= 70 * k && area.x >= 330 * k && area.z <= 640 * k && tsize.x <= 512 && tsize.y <= 512;
+	if (!key || !(is_hud(key) || top_right) || config.pal || clip.x < 0 || clip.z > 640 * k || clip.y < 0 || clip.w > 224 * k || clip.z <= clip.x ||
 		clip.w <= clip.y || area.x < 0 || area.z > 640 * k || area.z <= area.x || area.y < 0 || area.w > 224 * k || area.w <= area.y)
 		return false;
 	// where it goes: 0 = left edge, 1 = middle, 2 = right edge
@@ -124,7 +129,7 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	{
 		if (area.z <= 338 * k)
 			place = 0;
-		else if (area.x >= 302 * k)
+		else if (area.x >= 302 * k || (area.x >= 240 * k && area.z >= 560 * k)) // ...and a boss's life bar, frame included, into the other
 			place = 2;
 	}
 	else if (cbr_hud_edges && area.z - area.x < 400 * k)
