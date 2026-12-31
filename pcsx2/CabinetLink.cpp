@@ -2008,6 +2008,7 @@ namespace
 		return ll_r(0x347010) == 0x8c47e12c && ll_r(0x347014) == 0xaca7e11c && ll_r(0x343234) == 0x8ca40038;
 	}
 	bool vn_code_ok() { return ll_r(0x1a0370) == 0x27bdff90; }
+	u8 vn_screen_mode = 0; // check-up: the game's screen mode as last read
 	bool vn_playing() { return (ll_r(0x3cc264) & 0xFFFF) == 6; }
 	// GameScreenMgr -> mode: 2 (and 4, blinking) is normal play with the gauges on screen
 	bool vn_hud_shown()
@@ -2016,7 +2017,10 @@ namespace
 		if (mgr < 0x100000u || mgr > LL_RAM - 8)
 			return false;
 		const u8 mode = eeMem->Main[mgr + 4];
-		return mode == 2 || mode == 4;
+		vn_screen_mode = mode;
+		// exactly the life display's own test: mode 2, or mode 4 with bit 0x40 of the game's flag word set
+		// (mode 4 without it is a story scene: bars on, gauges off)
+		return mode == 2 || (mode == 4 && (ll_r(0x207760) & 0x40));
 	}
 	bool vn_active(u32 seat) { return eeMem->Main[0x423916 + seat * 22] == 1; }
 
@@ -3743,11 +3747,11 @@ static void TcWide_Tick()
 		const u32 g = vn_gp & 0x1FFFFFFFu;
 		const bool gok = g > 0x100000u && g < LL_RAM;
 		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X "
-						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f culling=%u hooks=%u hud left/middle/right=%u/%u/%u",
+						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f culling=%u hooks=%u hud left/middle/right=%u/%u/%u screen_mode=%u flag=%08X",
 			vn_wd[0], vn_wd[1], vn_wd[2], vn_wd[3], vn_wd[4], vn_wd[5], vn_wd[6], vn_wd[7], vn_wd_x,
 			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF),
 			wf(0x215b50), wf(0x215b54), gok ? wf(g - 0x7d10) : 0.f, gok ? wf(g - 0x7d0c) : 0.f, gok ? wf(g - 0x74ac) : 0.f, gok ? wf(g - 0x74a8) : 0.f,
-			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k, vn_cull_n, g_tc_ee_hook_count, vn_place_n[0], vn_place_n[1], vn_place_n[2]);
+			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k, vn_cull_n, g_tc_ee_hook_count, vn_place_n[0], vn_place_n[1], vn_place_n[2], static_cast<unsigned>(vn_screen_mode), ll_r(0x207760));
 		vn_cull_n = vn_place_n[0] = vn_place_n[1] = vn_place_n[2] = 0;
 		for (u32& c : vn_wd)
 			c = 0;
