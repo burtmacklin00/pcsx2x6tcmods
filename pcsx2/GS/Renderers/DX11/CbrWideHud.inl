@@ -30,6 +30,51 @@ static bool is_cockpit(unsigned key, GSVector2i size)
 		default: return false;
 	}
 }
+// Story movies are 320 lines in the middle of the 448-line picture, with black bars drawn over the top
+// and bottom. On the wide screen stretch the movie itself to the full height and leave the bars out,
+// as the port does; captions and the skip hint are separate layers and stay where they are.
+// true = the draw was dealt with here
+template <class Submit>
+bool cinema(GSHWDrawConfig& config, Submit submit)
+{
+	static GSTexture* target = nullptr;
+	static u64 tick = 0;
+	if (target)
+	{
+		const bool match = config.rt == target && tick == g_tc4_tick.load(std::memory_order_relaxed);
+		target = nullptr;
+		if (match && !config.tex && config.verts && config.nverts == 4 && !config.ps.fst)
+		{
+			const GSVector2i s = config.rt->GetSize();
+			const GSVector4i a = config.drawarea;
+			const int k = s.x / 640;
+			const auto* v = static_cast<const unsigned char*>(static_cast<const void*>(config.verts));
+			if (a.x == 0 && a.z == s.x && !v[8] && !v[9] && !v[10] && v[11] == 0x80 &&
+				((a.y == 0 && a.w >= 31 * k && a.w <= 34 * k) || (a.w == s.y && a.y >= 190 * k && a.y <= 193 * k)))
+				return true; // one of the two black bars
+		}
+	}
+	if (!config.tex || !config.verts || !config.rt || config.pal || config.nverts != 4 || config.ps.fst)
+		return false;
+	const GSVector2i t = config.tex->GetSize(), s = config.rt->GetSize();
+	const GSVector4i a = config.drawarea;
+	const int k = s.x / 640;
+	if (k < 1 || k > 8 || s.x != 640 * k || s.y != 224 * k || config.scissor.y != 0 || config.scissor.w != s.y)
+		return false;
+	if (!(t.x == 640 && t.y == 320 && a.x == 0 && a.z == s.x && a.y >= 29 * k && a.y <= 33 * k && a.w >= 191 * k && a.w <= 195 * k))
+		return false;
+	target = config.rt;
+	tick = g_tc4_tick.load(std::memory_order_relaxed);
+	GSHWDrawConfig d = config;
+	d.cb_vs.vertex_scale.y *= 1.4f;
+	d.cb_vs.vertex_offset.y *= 1.4f;
+	d.drawarea.y = 0;
+	d.drawarea.w = s.y;
+	submit(d);
+	config.colclip_update_area = d.colclip_update_area;
+	return true;
+}
+
 // true = the draw was sent on changed
 template <class Submit>
 bool draw(GSHWDrawConfig& config, Submit submit)

@@ -1788,6 +1788,7 @@ std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
 std::atomic<bool> g_tc3_wide{false};
 std::atomic<bool> g_cbr_probe{false};
+std::atomic<bool> g_cbr_wide_req{false};
 std::atomic<u64> g_cbr_shot_tick{0};
 std::atomic<float> g_cbr_shot_x{0.5f}, g_cbr_shot_y{0.5f};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
@@ -2967,6 +2968,21 @@ namespace
 					vn_wd[4]++;
 				if (src == 0x1B03E4 || src == 0x1B0B00)
 					f12 *= vn_aim_k;
+				else if (vn_hud_edges && (src == 0x1B1384 || (src >= 0x1B17C0 && src < 0x1B1F10)))
+				{
+					// dispBulletLoop and dispLife: the ammo column and the life markers are small models placed
+					// just in front of the camera (0.02 away), left of centre for player 1 and right for
+					// player 2. Slide each one outwards by a third of the 4:3 half-width at that distance, so
+					// the groups sit as close to the wide screen's edges as they did to the 4:3 ones. Pieces
+					// placed at the middle (or relative to another piece) are left alone.
+					const float x = f12, z = fpuRegs.fpr[14].f;
+					if (std::isfinite(x) && std::isfinite(z) && std::abs(x) >= 0.004f && std::abs(x) < 0.03f && z < -0.005f && z > -0.1f)
+					{
+						vn_place_n[x < 0.f ? 0 : 2]++;
+						const float half = -z * (320.f / 388.008f); // the HUD's own lens
+						f12 = x + (x < 0.f ? -1.f : 1.f) * half * (s - 1.f);
+					}
+				}
 				break;
 			case 0x193350: // muzzle flash and tracer
 				if (src == 0x1B0890)
@@ -3028,7 +3044,10 @@ namespace
 							// players' own gauges (ammo, life, reload and join prompts): put those against the
 							// screen edges. Everything else stays together in the middle. (Layout is 640 wide.)
 							float place = 1.f; // 0 = left edge, 1 = middle, 2 = right edge
-							if (vn_hud_edges && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f)
+							// Only while a game is being played and only along the bottom of the picture (the "1p"
+							// label, the other player's join prompt): text is drawn a letter at a time, and on the
+							// title and warning screens this rule pulled words apart to the two sides.
+							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f && ylo >= 384.f)
 							{
 								if (hi <= 215.f)
 									place = 0.f;
@@ -3488,6 +3507,7 @@ static void TcWide_GameStart()
 		g_tc3_wide.store(false, std::memory_order_relaxed);
 		// (this used to test wide_req, which is only set further down, so the fingerprints were never taken)
 		g_cbr_probe.store(false, std::memory_order_relaxed);
+		g_cbr_wide_req.store(mg == ModGame::Cobra && wide_hud_fix, std::memory_order_relaxed);
 		g_tc4_wide_req.store((mg == ModGame::TC4 || mg == ModGame::TC3 || mg == ModGame::Cobra) && wide_hud_fix, std::memory_order_relaxed);
 	}
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");

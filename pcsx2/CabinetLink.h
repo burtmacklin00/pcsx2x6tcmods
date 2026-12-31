@@ -85,6 +85,7 @@ extern std::atomic<bool> g_tc3_wide;
 // Cobra true 16:9 check-up: when and where the last shot was fired (gun position 0..1 across the picture),
 // so the renderer can list what the game draws right after it. g_cbr_probe is on only in Cobra's wide view.
 extern std::atomic<bool> g_cbr_probe;
+extern std::atomic<bool> g_cbr_wide_req; // Cobra was started with the wide view asked for (whole session)
 extern std::atomic<u64> g_cbr_shot_tick;
 extern std::atomic<float> g_cbr_shot_x, g_cbr_shot_y; // Time Crisis 3's true 16:9 view is on right now
 // Gun tracker search (TC_GUN_SCAN=1): finds where the running game keeps the gun position, by
