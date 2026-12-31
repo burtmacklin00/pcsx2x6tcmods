@@ -55,6 +55,9 @@ void LinkOutputs_JvsOutput(unsigned int byteIndex, unsigned int value);
 void CabinetLink_BootSync(u32 frame);
 void CabinetLink_BootSyncDone();
 void LinkOutputs_Trigger(bool down);
+// Cobra: a shot at the "YES, have card" side of the card question puts this player's card in the
+// reader, so the gun alone is enough (the card key still works). Called with this copy's trigger.
+void TcCard_Trigger(bool down);
 
 // Optional TC4 low latency mode (TC_LOW_LATENCY=1). Off by default; does nothing unless enabled.
 void TC4LowLatency_Tick();

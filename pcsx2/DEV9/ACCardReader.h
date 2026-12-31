@@ -101,6 +101,8 @@ namespace ACCardReader
 	// An IC reader takes one card or two different ones, and they must be inserted together; eject takes them all.
 	// A Sanwa reader can only take one card at a time.
 	bool InsertCard(u32 slot, std::span<const std::string> paths);
+	// TC mods (NF): true while the game has asked for a card and the slot is empty (Sanwa readers). CPU thread.
+	bool WaitingForCard();
 	bool EjectCard(u32 slot);
 
 	// Each reader's pre-selected cards full path. 

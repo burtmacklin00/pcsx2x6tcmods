@@ -1985,6 +1985,7 @@ namespace
 	int mods_next_vk = 0, mods_chapter = 0;
 	int mods_card_vk = 0; // Cobra: key that puts this cabinet's player card into the card reader
 	std::string mods_card_name;
+	bool mods_card_shoot = false; // Cobra: shooting YES at the card question inserts the card (TC_CARD_SHOOT=0 turns it off)
 	int mods_held[4] = {-1, -1, -1, -1};
 	bool mods_restored[2] = {};
 
@@ -2219,6 +2220,10 @@ void TcMods_GameStart(const char* gameid)
 		mods_card_name = "Player 1";
 	if (mods_card_vk)
 		Console.WriteLn(Color_StrongGreen, "[TC Mods] Cobra card key is on for card '%s'.", mods_card_name.c_str());
+	{
+		const char* sh = std::getenv("TC_CARD_SHOOT");
+		mods_card_shoot = mg == ModGame::Cobra && !(sh && sh[0] == '0');
+	}
 	const char* role = std::getenv("TC_LINK_ROLE");
 	const char* chap = std::getenv("TC4_CHAPTER");
 	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
@@ -2415,6 +2420,38 @@ void TcGunScan_Note(float dx, float dy)
 	gs_dy.store(dy, std::memory_order_relaxed);
 }
 
+static void mods_insert_card()
+{
+	const ACCardReader::Status st = ACCardReader::GetStatus();
+	if (st.card_dir.empty())
+		return;
+	std::string path = Path::Combine(st.card_dir, mods_card_name + ".card.png");
+	if (!FileSystem::FileExists(path.c_str()))
+		path = Path::Combine(st.card_dir, mods_card_name + ".bin");
+	if (!FileSystem::FileExists(path.c_str()))
+	{
+		Console.Warning("[TC Mods] No card named '%s' in %s.", mods_card_name.c_str(), st.card_dir.c_str());
+		return;
+	}
+	const std::string paths[1] = {path};
+	if (ACCardReader::InsertCard(0, paths))
+		Console.WriteLn(Color_StrongGreen, "[TC Mods] Card '%s' put into the reader.", mods_card_name.c_str());
+}
+
+void TcCard_Trigger(bool down)
+{
+	static bool was = false;
+	const bool pulled = down && !was;
+	was = down;
+	if (!pulled || mg != ModGame::Cobra || !mods_card_shoot || mods_card_name.empty())
+		return;
+	// only while the game is asking for a card, and only for a shot on the left (YES) half of the picture
+	const float x = gs_dx.load(std::memory_order_relaxed), y = gs_dy.load(std::memory_order_relaxed);
+	if (!(x > 0.0f && x < 0.5f && y > 0.0f && y < 1.0f) || !ACCardReader::WaitingForCard())
+		return;
+	mods_insert_card();
+}
+
 void TcMods_Tick()
 {
 	gs_tick();
@@ -2547,21 +2584,7 @@ void TcMods_Tick()
 		const bool down = (GetAsyncKeyState(mods_card_vk) & 0x8000) != 0;
 		if (down && !card_was)
 		{
-			const ACCardReader::Status st = ACCardReader::GetStatus();
-			if (!st.card_dir.empty())
-			{
-				std::string path = Path::Combine(st.card_dir, mods_card_name + ".card.png");
-				if (!FileSystem::FileExists(path.c_str()))
-					path = Path::Combine(st.card_dir, mods_card_name + ".bin");
-				if (!FileSystem::FileExists(path.c_str()))
-					Console.Warning("[TC Mods] No card named '%s' in %s.", mods_card_name.c_str(), st.card_dir.c_str());
-				else
-				{
-					const std::string paths[1] = {path};
-					if (ACCardReader::InsertCard(0, paths))
-						Console.WriteLn(Color_StrongGreen, "[TC Mods] Card '%s' put into the reader.", mods_card_name.c_str());
-				}
-			}
+			mods_insert_card();
 		}
 		card_was = down;
 	}

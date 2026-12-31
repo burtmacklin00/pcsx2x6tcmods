@@ -889,6 +889,11 @@ void ACCardReader::CheckForConfigChanges(const Pcsx2Config& old_config)
 		ACUART::SetupGameHandler(serial); // replugs the reader; the game sees it reset
 }
 
+bool ACCardReader::WaitingForCard()
+{
+	return s_sanwa && s_sanwa->Core().WaitingForCard() && !s_sanwa->Core().Inserted() && !s_sanwa->Core().HasCardInMech();
+}
+
 bool ACCardReader::InsertCard(u32 slot, std::span<const std::string> paths)
 {
 	if (paths.empty())
