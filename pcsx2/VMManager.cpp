@@ -3218,6 +3218,20 @@ void VMManager::Internal::VSyncOnCPUThread()
 	TC4LowLatency_Tick();
 	TcMods_Tick();
 
+	// TC mods (NF): Time Crisis 4 start-chapter option. While the prologue is run through on the way
+	// to the chosen chapter: no speed limit, picture held, no sound.
+	{
+		static bool s_chapter_skip = false;
+		const bool want = s_tc_fast_boot_limit == 0 && g_tc4_chapter_skip.load(std::memory_order_relaxed);
+		if (want != s_chapter_skip)
+		{
+			s_chapter_skip = want;
+			g_tc_fast_boot_present_skip.store(want, std::memory_order_relaxed);
+			SetLimiterMode(want ? LimiterModeType::Unlimited : LimiterModeType::Nominal);
+			SPU2::SetOutputVolume(want ? 0 : EmuConfig.SPU2.StandardVolume);
+		}
+	}
+
 	if (s_tc_fast_boot_limit > 0)
 	{
 		// Each copy runs at full speed (and silent) until its own first movie starts.

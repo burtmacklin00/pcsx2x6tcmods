@@ -1783,6 +1783,7 @@ void TC4LowLatency_Tick()
 // ---------------------------------------------------------------------------------------------
 std::atomic<bool> g_tc4_wide_hud{false};
 std::atomic<int> g_tc4_hud_mode{0};
+std::atomic<bool> g_tc4_chapter_skip{false};
 std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
@@ -2627,7 +2628,7 @@ void TcMods_Tick()
 	// ---- Time Crisis 4: start from a chosen chapter (one copy only) ----
 	if (mods_chapter && tc4_code_ok())
 	{
-		static u32 frame = 0;
+		static u32 frame = 0, hidden = 0;
 		static bool sent = false;
 		const int r = tc4_chapter(++frame, 0);
 		if (r == -2)
@@ -2637,7 +2638,21 @@ void TcMods_Tick()
 			sent = true;
 			tc4_chapter(frame, mods_chapter);
 		}
+		// The game has to reach the prologue's first play point before it can be sent to another chapter.
+		// Run that stretch (tutorial, prologue opening, the chapter's own loading) fast, unseen and silent,
+		// so the player goes from the mode choice straight to the chosen chapter. Never longer than
+		// three game minutes, in case the game does not get there.
+		const bool want = (r == -2 && !sent) || (sent && tc4_cs.changing != 0);
+		hidden = want ? hidden + 1 : 0;
+		const bool on = want && hidden < 60 * 180;
+		if (on != g_tc4_chapter_skip.load(std::memory_order_relaxed))
+		{
+			g_tc4_chapter_skip.store(on, std::memory_order_relaxed);
+			Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] %s", on ? "Running through the prologue unseen." : (want ? "Gave up hiding the prologue (took too long)." : "Picture and sound back on."));
+		}
 	}
+	else if (g_tc4_chapter_skip.load(std::memory_order_relaxed))
+		g_tc4_chapter_skip.store(false, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------------------------
