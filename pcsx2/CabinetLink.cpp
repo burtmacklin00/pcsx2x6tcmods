@@ -2925,6 +2925,7 @@ namespace
 	u32 vn_gp = 0;
 	float vn_whole_w = 600.f, vn_whole_last[4] = {}, vn_sizes[40] = {};
 	u32 vn_whole_n = 0, vn_whole_said = 0, vn_size_said = 0;
+	u32 vn_cull_n = 0; // check-up: how often the scenery culling step ran
 	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
 	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
 	float wide_envf(const char* name, float def, float lo, float hi)
@@ -3034,6 +3035,22 @@ namespace
 								Console.WriteLn("[TC Wide] Vampire Night picture size: x %.1f..%.1f y %.1f..%.1f.", lo, hi, ylo, yhi);
 							}
 						}
+					}
+				}
+				break;
+			case 0x1B5404:
+				// CheckCulling: the game drops scenery pieces that lie outside its 4:3 view, so in the wide
+				// view pieces at the sides went missing and left black holes at the screen edges. Its limit is
+				// (depth - radius/sin) times a fixed 4:3 factor; stretch the depth term so the limit comes out
+				// a third wider. f4 = depth, f5 = the piece's radius, and f4 is only used for that sum.
+				if (ll_r(0x1b5404) == 0xC7828D50u && ll_r(0x1b5430) == 0x46002001u)
+				{
+					const float sn = wf(0x2076c8); // VIEW_ANG_W2_SIN
+					if (std::isfinite(sn) && sn > 0.01f && sn <= 1.f)
+					{
+						vn_cull_n++;
+						const float reach = fpuRegs.fpr[5].f / sn;
+						fpuRegs.fpr[4].f = (fpuRegs.fpr[4].f - reach) * s + reach;
 					}
 				}
 				break;
@@ -3435,7 +3452,7 @@ static void TcWide_GameStart()
 		for (u32 pc : {0x1a80b0u, 0x26e3d0u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::VN)
-		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u})
+		for (u32 pc : {0x1775C0u, 0x178940u, 0x197CB0u, 0x17B230u, 0x193350u, 0x17A640u, 0x17B0F4u, 0x178DD8u, 0x1B5404u})
 			TcEeHookAdd(pc);
 	else if (mg == ModGame::Cobra)
 		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u, 0x247340u, 0x1C4B90u})
@@ -3485,11 +3502,12 @@ static void TcWide_Tick()
 		const u32 g = vn_gp & 0x1FFFFFFFu;
 		const bool gok = g > 0x100000u && g < LL_RAM;
 		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X "
-						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f",
+						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f culling=%u hooks=%u",
 			vn_wd[0], vn_wd[1], vn_wd[2], vn_wd[3], vn_wd[4], vn_wd[5], vn_wd[6], vn_wd[7], vn_wd_x,
 			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF),
 			wf(0x215b50), wf(0x215b54), gok ? wf(g - 0x7d10) : 0.f, gok ? wf(g - 0x7d0c) : 0.f, gok ? wf(g - 0x74ac) : 0.f, gok ? wf(g - 0x74a8) : 0.f,
-			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k);
+			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k, vn_cull_n, g_tc_ee_hook_count);
+		vn_cull_n = 0;
 		for (u32& c : vn_wd)
 			c = 0;
 	}
