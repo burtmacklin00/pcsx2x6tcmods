@@ -2923,6 +2923,8 @@ namespace
 	u32 vn_wd[8] = {}; // how often each wide-view step ran (check-up log)
 	float vn_wd_x = 0.f; // last shot's sideways aim value as the game had it
 	u32 vn_gp = 0;
+	float vn_whole_w = 600.f, vn_whole_last[4] = {}, vn_sizes[40] = {};
+	u32 vn_whole_n = 0, vn_whole_said = 0, vn_size_said = 0;
 	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
 	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
 	float wide_envf(const char* name, float def, float lo, float hi)
@@ -2991,8 +2993,47 @@ namespace
 					if (wa <= LL_RAM - 4)
 					{
 						const float width = wf(wa);
-						if (std::isfinite(width) && width > 0.f && width < 8192.f)
+						// The sprite's four corners as the game has them, before they are scaled and placed.
+						// Pictures that span the whole screen (fades, the game's own copy of the picture for
+						// glow and blur, film bars) are not HUD pieces: moved to the middle they left a strip
+						// uncovered and showed up as black blocks at the edges. Leave those where they are.
+						const u32 sp = cpuRegs.GPR.n.sp.UL[0];
+						float lo = 1e9f, hi = -1e9f, ylo = 1e9f, yhi = -1e9f;
+						for (u32 i = 0; i < 4; i++)
+						{
+							const u32 xb = memRead32(sp + 0xe0 + i * 8), yb = memRead32(sp + 0xe4 + i * 8);
+							float x, y;
+							std::memcpy(&x, &xb, 4);
+							std::memcpy(&y, &yb, 4);
+							lo = std::min(lo, x), hi = std::max(hi, x);
+							ylo = std::min(ylo, y), yhi = std::max(yhi, y);
+						}
+						const bool whole = std::isfinite(lo) && std::isfinite(hi) && (hi - lo) >= vn_whole_w;
+						if (whole)
+						{
+							vn_whole_n++;
+							if (vn_whole_said < 24 && (hi - lo != vn_whole_last[1] - vn_whole_last[0] || yhi - ylo != vn_whole_last[3] - vn_whole_last[2]))
+							{
+								vn_whole_said++;
+								Console.WriteLn("[TC Wide] Vampire Night whole-screen picture left in place: x %.1f..%.1f y %.1f..%.1f (screen %.1f).", lo, hi, ylo, yhi, width);
+							}
+							vn_whole_last[0] = lo, vn_whole_last[1] = hi, vn_whole_last[2] = ylo, vn_whole_last[3] = yhi;
+						}
+						else if (std::isfinite(width) && width > 0.f && width < 8192.f)
 							fpuRegs.fpr[4].f += width * vn_hud_k;
+						if (vn_size_said < 40 && std::isfinite(lo) && std::isfinite(hi))
+						{
+							// check-up: the widest pictures seen, once each
+							const float w = hi - lo;
+							bool known = false;
+							for (u32 i = 0; i < vn_size_said; i++)
+								known |= std::abs(vn_sizes[i] - w) < 2.f;
+							if (!known && w >= 300.f)
+							{
+								vn_sizes[vn_size_said++] = w;
+								Console.WriteLn("[TC Wide] Vampire Night picture size: x %.1f..%.1f y %.1f..%.1f.", lo, hi, ylo, yhi);
+							}
+						}
 					}
 				}
 				break;
