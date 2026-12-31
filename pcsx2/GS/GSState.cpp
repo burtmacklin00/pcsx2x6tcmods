@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/GSState.h"
+#include <atomic>
+extern std::atomic<bool> g_tc3_field_fix; // CabinetLink.cpp
 #include "GS/GSDump.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -1884,7 +1886,12 @@ void GSState::GIFRegHandlerXYOFFSET(const GIFReg* RESTRICT r)
 {
 	GL_REG("XYOFFSET_%d = 0x%x_%x", i, r->U32[1], r->U32[0]);
 
-	const u64 r_masked = r->U64 & XYOFFSET_REG_MASK;
+	// TC mods (NF), optional, Time Crisis 3 only (after the Time Crisis 3 PC port): the game shifts the
+	// picture's origin by half a line on alternate fields, as for a tube TV. Map those two displaced
+	// origins (640x448 film, 640x224 game) back so both fields line up. Off unless the option is set.
+	const u64 tc_origin = r->U64 & XYOFFSET_REG_MASK;
+	const u64 r_masked = (g_tc3_field_fix.load(std::memory_order_relaxed) && (tc_origin == 0x720800006c00ULL || tc_origin == 0x790800006c00ULL))
+		? tc_origin - (8ULL << 32) : tc_origin;
 
 	if (i == m_prev_env.PRIM.CTXT)
 	{

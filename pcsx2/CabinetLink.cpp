@@ -1789,6 +1789,7 @@ std::atomic<bool> g_tc4_wide_req{false};
 std::atomic<bool> g_tc3_wide{false};
 std::atomic<bool> g_cbr_probe{false};
 std::atomic<bool> g_cbr_wide_req{false};
+std::atomic<bool> g_tc3_field_fix{false}; // Time Crisis 3 option: steadier picture (see GSState.cpp)
 std::atomic<u64> g_cbr_shot_tick{0};
 std::atomic<float> g_cbr_shot_x{0.5f}, g_cbr_shot_y{0.5f};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
@@ -2198,6 +2199,148 @@ namespace
 		return true;
 	}
 
+	// ---- Time Crisis 3 start chapter (TC3_CHAPTER=1..10, single player) ----
+	// The start-up half of the Time Crisis 3 PC port's chapter select (its dev/chapters.cpp, GPL-3.0). The
+	// campaign is a script the game interprets; its opening jumps are pointed at the chosen stage and area
+	// in memory before a game is started, and put back once that chapter's first play point is reached so
+	// the rest of the campaign runs as normal. The port's addresses are for the TST2 card; on this card
+	// (TST3) the script sits 0xa00 lower and the game's working data 0xc00 lower.
+	struct Tc3Area { u32 entry, next, part, scene; };
+	constexpr Tc3Area tc3_areas[] = {
+		{0x2ce3e0, 0x7125e, 0x0, 0x710ad}, {0x2ce4c4, 0x71262, 0x1, 0x710cb}, {0x2ce630, 0x71266, 0x3, 0x710e5},
+		{0x2ce790, 0x7126c, 0x6, 0x720cc}, {0x2ce874, 0x71270, 0x7, 0x71111}, {0x2ce958, 0x71272, 0x8, 0x7113b},
+		{0x2ceb40, 0x7127a, 0xc, 0x71161}, {0x2cecec, 0x71280, 0xf, 0x7118e}, {0x2cedd0, 0x71284, 0x10, 0x711a0},
+		{0x2cedd0, 0x71284, 0x10, 0x711aa}};
+	constexpr u32 TC3_BIAS = 0xa00, TC3_DATA = 0xc00;
+	int mods_tc3_chapter = 0;
+	struct Tc3ChapterState
+	{
+		bool initialized = false;
+		int changing = 0;
+		u32 idle = 0;
+		std::vector<std::pair<u32, u32>> undo;
+	} tc3_ch;
+	void tc3_ch_patch(u32 at, u32 v)
+	{
+		tc3_ch.undo.emplace_back(at, ll_r(at));
+		ll_w(at, v);
+	}
+	void tc3_ch_jump(u32 at, u32 to) { tc3_ch_patch(at - TC3_BIAS, 0xf18u | ((to - at - 4u) << 14)); }
+	void tc3_ch_prepare(int c)
+	{
+		const Tc3Area& a = tc3_areas[c - 1];
+		const u32 stage = std::min(3, 1 + (c - 1) / 3), area = 1 + (std::min(c, 9) - 1) % 3;
+		const u32 group = 0x80fe0 + std::min(c, 9) - 1 + (stage == 3 ? 1 : 0);
+		if (c == 10)
+			for (u32 j = 0; j < 2; ++j)
+				tc3_ch_patch(0x2d20c4 + 0x44 * j - TC3_BIAS, a.scene + j);
+		if (c == 1)
+		{
+			// straight to the first fight, past the opening film
+			tc3_ch_jump(0x2ce35c, 0x2ce36c);
+			tc3_ch_jump(0x2ce37c, 0x2ce38c);
+			for (u32 j = 0; j < 4; ++j)
+				tc3_ch_patch(0x2c9450 + 4 * j - TC3_BIAS, 0x71254 + (j & 1));
+		}
+		if (stage > 1)
+		{
+			tc3_ch_jump(0x2ce140, stage == 2 ? 0x2ce1d4 : 0x2ce28c);
+			tc3_ch_jump(0x2ce320, stage == 2 ? 0x2ce6e4 : 0x2cea94);
+			for (u32 j = 0; j < 4; ++j)
+				tc3_ch_patch(0x2c9450 + 4 * j - TC3_BIAS, 0x71245 + 2 * (stage - 1) + (j & 1));
+		}
+		if (area > 1)
+		{
+			constexpr u32 pairs[] = {0x2c9468, 0x2c9558, 0x2c9660};
+			constexpr u32 keys[] = {0x2cf918, 0x2d0940, 0x2d1a5c};
+			constexpr u32 groups[] = {0x2ce398, 0x2ce744, 0x2ceaf4};
+			tc3_ch_jump(tc3_areas[3 * (stage - 1)].entry - 44, a.entry - 44);
+			for (u32 j = 0; j < 4; ++j)
+				tc3_ch_patch(pairs[stage - 1] + 4 * j - TC3_BIAS, a.next + (j & 1));
+			const u32 key = keys[stage - 1] - TC3_BIAS;
+			for (u32 j = 0; j < 2; ++j)
+			{
+				tc3_ch_patch(key + 0x44 * j, a.next + j);
+				tc3_ch_patch(key + 0x74 + 4 * j, a.next + j);
+			}
+			tc3_ch_patch(key + 0x88, a.part);
+			tc3_ch_patch(groups[stage - 1] - TC3_BIAS, group);
+		}
+		tc3_ch.changing = c;
+	}
+	void tc3_chapter_tick(u32 frame)
+	{
+		Tc3ChapterState& st = tc3_ch;
+		if (!st.initialized)
+		{
+			if (frame < 90 || ll_r(0x2ce320 - TC3_BIAS) != 0x40003 || ll_r(0x2ce324 - TC3_BIAS) != 0xcf ||
+				ll_r(0x2cfad4 - TC3_BIAS) != 0x711bf || ll_r(0x2cf1f0 - TC3_BIAS) != 0xfffc08abu || ll_r(0x2d20c4 - TC3_BIAS) != 0x711a0)
+				return;
+			st.initialized = true;
+			tc3_ch_prepare(mods_tc3_chapter);
+			Console.WriteLn(Color_StrongGreen, "[TC3 Chapter] The game will start on chapter %d.", mods_tc3_chapter);
+		}
+		const u32 t = 0x16c87a0 - TC3_DATA, local = 0x187d140 - TC3_DATA;
+		const u32 pc = ll_r(t + 16) + TC3_BIAS, ret = ll_r(t + 52) + TC3_BIAS, flags = ll_r(0x1df5674 - TC3_DATA);
+		const u32 at = ll_r(local + 0x820);
+		const u32 scene = (at >= 0x100000u && at <= 0x1fffffcu) ? ll_r(at) : 0u;
+		// The shared event slots remember encounters already started; drop the idle ones while the
+		// cameras are on the loading bridge, or the chapter's first wave is skipped.
+		if (st.changing && scene == tc3_areas[st.changing - 1].next)
+			for (u32 slot = 0x187f420 - TC3_DATA; slot < 0x187f440 - TC3_DATA; slot += 8)
+			{
+				const u32 code = ll_r(slot);
+				if (code >= 0x187f780 - TC3_DATA && code < 0x18fc780 - TC3_DATA && !ll_r(slot + 4))
+					ll_w(slot, 0);
+			}
+		const bool task = ll_r(t + 12) == 0x2cdd70 - TC3_BIAS && ll_r(t + 36) == t + 40 && ll_r(t + 40) == ll_r(t + 16) && ll_r(t + 48) == 0x2cdde8 - TC3_BIAS;
+		if (!task)
+		{
+			// no campaign running: after a while (game over, back at the title) set the start up again
+			if (!st.changing && ++st.idle == 600)
+			{
+				tc3_ch_prepare(mods_tc3_chapter);
+				Console.WriteLn(Color_StrongGreen, "[TC3 Chapter] Ready again: the next game starts on chapter %d.", mods_tc3_chapter);
+			}
+			return;
+		}
+		st.idle = 0;
+		const bool first = pc == 0x2cf390 && ll_r(t + 60) == 0x2cf00c - TC3_BIAS;
+		const bool regular = pc == 0x2cf1f0 && ll_r(t + 56) == 0x2cf274 - TC3_BIAS;
+		if (!(flags & 0x100) || (flags & 0xc000) || (!regular && !first))
+			return;
+		int current = 0;
+		for (int i = 0; i < 9; ++i)
+		{
+			const bool split = i == 1 || i == 5 || i == 6;
+			if (ret == tc3_areas[i].entry + 60 && split == first)
+				current = i + 1;
+		}
+		if (regular)
+		{
+			if (ret == 0x2ce588)
+				current = 2;
+			if (ret == 0x2cea1c)
+				current = 6;
+			if (ret == 0x2cec04)
+				current = 7;
+		}
+		if (!current)
+			return;
+		if (current == 9 && ((scene >= 0x711aa && scene <= 0x711b1) || (scene >= 0x7119c && scene <= 0x7119f)))
+			current = 10;
+		if (st.changing && current == st.changing)
+		{
+			while (!st.undo.empty())
+			{
+				ll_w(st.undo.back().first, st.undo.back().second);
+				st.undo.pop_back();
+			}
+			st.changing = 0;
+			Console.WriteLn(Color_StrongGreen, "[TC3 Chapter] Chapter %d loaded (scene %X).", current, scene);
+		}
+	}
+
 	// Time Crisis 4: select the next of the four regular weapons (the recomp's CampaignInput, weapon part).
 	void tc4_next_weapon()
 	{
@@ -2287,6 +2430,18 @@ void TcMods_GameStart(const char* gameid)
 	mods_chapter = (mg == ModGame::TC4 && !(role && *role) && chap) ? std::atoi(chap) : 0;
 	if (mods_chapter < 1 || mods_chapter > 10)
 		mods_chapter = 0;
+	{
+		const char* c3 = std::getenv("TC3_CHAPTER");
+		mods_tc3_chapter = (mg == ModGame::TC3 && !(role && *role) && c3) ? std::atoi(c3) : 0;
+		if (mods_tc3_chapter < 1 || mods_tc3_chapter > 10)
+			mods_tc3_chapter = 0;
+		tc3_ch = Tc3ChapterState{};
+		const char* ff = std::getenv("TC_TC3_FIELD_FIX");
+		g_tc3_field_fix.store(mg == ModGame::TC3 && !(role && *role) && ff && std::atoi(ff) == 1, std::memory_order_relaxed);
+		if (mods_tc3_chapter || g_tc3_field_fix.load(std::memory_order_relaxed))
+			Console.WriteLn(Color_StrongGreen, "[TC Mods] Time Crisis 3 options on: %s%s", mods_tc3_chapter ? "start chapter, " : "",
+				g_tc3_field_fix.load(std::memory_order_relaxed) ? "steadier picture" : "");
+	}
 	{
 		const char* t = std::getenv("TC_WIDE_TEST");
 		mods_chapter_old = t && (std::atoi(t) & 512);
@@ -2692,6 +2847,11 @@ void TcMods_Tick()
 #endif
 
 	// ---- Time Crisis 4: start from a chosen chapter (one copy only) ----
+	if (mods_tc3_chapter && mg == ModGame::TC3)
+	{
+		static u32 tc3_frame = 0;
+		tc3_chapter_tick(++tc3_frame);
+	}
 	if (mods_chapter && tc4_code_ok() && !mods_chapter_old)
 	{
 		// once a second until it takes (and again if the game ever reloads its data)
