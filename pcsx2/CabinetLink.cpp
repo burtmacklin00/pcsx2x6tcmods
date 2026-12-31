@@ -3243,14 +3243,15 @@ namespace
 								}
 								else
 								{
-									// higher up: pop-ups that belong to one player (RELOAD and the like) are laid out
-									// around the middle of that player's half of a 4:3 screen; put them around the
-									// middle of that player's half of the wide screen. Anything starting nearer the
-									// centre is centred text and stays in the middle.
+									// higher up: pop-ups that belong to one player (RELOAD and the like) keep their place
+									// beside that player's gauges. Anything starting nearer the centre is centred text
+									// and stays in the middle.
+									// (The user checked 4:3: RELOAD starts right above the top of that player's ammo
+									// column, so these move out by the same amount as the ammo and life, not half.)
 									if (lo < 160.f)
-										place = 0.5f;
+										place = 0.f;
 									else if (lo >= 330.f)
-										place = 1.5f;
+										place = 2.f;
 								}
 								vn_run_tick = wide_tick;
 								vn_run_y = ylo;
