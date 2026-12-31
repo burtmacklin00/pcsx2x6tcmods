@@ -3089,6 +3089,7 @@ namespace
 	u32 vn_cull_n = 0; // check-up: how often the scenery culling step ran
 	bool vn_hud_edges = true; // TC_WIDE_TEST 1024 keeps every HUD piece in the middle instead
 	u32 vn_place_n[3] = {}; // check-up: pieces put left, middle, right
+	u32 vn_edge_said = 0;
 	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
 	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
 	float wide_envf(const char* name, float def, float lo, float hi)
@@ -3204,15 +3205,20 @@ namespace
 							// players' own gauges (ammo, life, reload and join prompts): put those against the
 							// screen edges. Everything else stays together in the middle. (Layout is 640 wide.)
 							float place = 1.f; // 0 = left edge, 1 = middle, 2 = right edge
-							// Only while a game is being played and only along the bottom of the picture (the "1p"
+							// Only while a game is being played and only in the lower third of the picture (the "1p"
 							// label, the other player's join prompt): text is drawn a letter at a time, and on the
 							// title and warning screens this rule pulled words apart to the two sides.
-							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f && ylo >= 384.f)
+							if (vn_hud_edges && vn_playing() && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f && ylo >= 300.f)
 							{
 								if (hi <= 215.f)
 									place = 0.f;
 								else if (lo >= 425.f)
 									place = 2.f;
+							}
+							if (place != 1.f && vn_edge_said < 16)
+							{
+								vn_edge_said++;
+								Console.WriteLn("[TC Wide] Vampire Night piece put at the %s edge: x %.1f..%.1f y %.1f..%.1f.", place == 0.f ? "left" : "right", lo, hi, ylo, yhi);
 							}
 							vn_place_n[static_cast<int>(place)]++;
 							fpuRegs.fpr[4].f += width * vn_hud_k * place;
