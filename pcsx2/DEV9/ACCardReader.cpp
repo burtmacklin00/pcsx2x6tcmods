@@ -767,11 +767,25 @@ private:
 		std::string path;
 		if (old.empty()) // came out of the dispenser: card.N
 		{
-			for (int i = 0; i < 1000; i++)
+			// TC mods (NF): a player who picked a personal card slot that is still empty and buys a new
+			// card in the game gets that new card saved under the slot's name (TC_CARD_NAME), so it is the
+			// card they are offered next time. Without this the new card was saved as card.N and could
+			// never be used again.
+			const char* slot = std::getenv("TC_CARD_NAME");
+			if (slot && *slot)
 			{
-				path = Path::Combine(m_dir, fmt::format("card.{}{}", i, ACCardFile::EXTENSION));
-				if (!FileSystem::FileExists(path.c_str()) && !FileSystem::FileExists(Path::Combine(m_dir, fmt::format("card.{}.bin", i)).c_str()))
-					break;
+				const std::string named = Path::Combine(m_dir, fmt::format("{}{}", slot, ACCardFile::EXTENSION));
+				if (!FileSystem::FileExists(named.c_str()) && !FileSystem::FileExists(Path::Combine(m_dir, fmt::format("{}.bin", slot)).c_str()))
+				{
+					path = named;
+					Console.WriteLn(Color_StrongGreen, "CARDRW: the new card is saved as '%s'.", slot);
+				}
+			}
+			for (int i = 0; path.empty() && i < 1000; i++)
+			{
+				const std::string free_path = Path::Combine(m_dir, fmt::format("card.{}{}", i, ACCardFile::EXTENSION));
+				if (!FileSystem::FileExists(free_path.c_str()) && !FileSystem::FileExists(Path::Combine(m_dir, fmt::format("card.{}.bin", i)).c_str()))
+					path = free_path;
 			}
 			m_card = {};
 		}
