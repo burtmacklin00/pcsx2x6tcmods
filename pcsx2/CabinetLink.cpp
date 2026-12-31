@@ -2926,6 +2926,8 @@ namespace
 	float vn_whole_w = 600.f, vn_whole_last[4] = {}, vn_sizes[40] = {};
 	u32 vn_whole_n = 0, vn_whole_said = 0, vn_size_said = 0;
 	u32 vn_cull_n = 0; // check-up: how often the scenery culling step ran
+	bool vn_hud_edges = true; // TC_WIDE_TEST 1024 keeps every HUD piece in the middle instead
+	u32 vn_place_n[3] = {}; // check-up: pieces put left, middle, right
 	// trial values (settings file, [SinglePlayer] Wide_Cam / Wide_Aim / Wide_HUD); defaults = the recomp's
 	float vn_cam_k = 1.0f / wide_k, vn_aim_k = 1.0f / wide_k, vn_hud_k = (1.0f - wide_k) * 0.5f;
 	float wide_envf(const char* name, float def, float lo, float hi)
@@ -3021,7 +3023,21 @@ namespace
 							vn_whole_last[0] = lo, vn_whole_last[1] = hi, vn_whole_last[2] = ylo, vn_whole_last[3] = yhi;
 						}
 						else if (std::isfinite(width) && width > 0.f && width < 8192.f)
-							fpuRegs.fpr[4].f += width * vn_hud_k;
+						{
+							// Small pieces that sit wholly in the left or right part of the 4:3 layout are the
+							// players' own gauges (ammo, life, reload and join prompts): put those against the
+							// screen edges. Everything else stays together in the middle. (Layout is 640 wide.)
+							float place = 1.f; // 0 = left edge, 1 = middle, 2 = right edge
+							if (vn_hud_edges && std::isfinite(lo) && std::isfinite(hi) && hi - lo < 300.f)
+							{
+								if (hi <= 215.f)
+									place = 0.f;
+								else if (lo >= 425.f)
+									place = 2.f;
+							}
+							vn_place_n[static_cast<int>(place)]++;
+							fpuRegs.fpr[4].f += width * vn_hud_k * place;
+						}
 						if (vn_size_said < 40 && std::isfinite(lo) && std::isfinite(hi))
 						{
 							// check-up: the widest pictures seen, once each
@@ -3478,6 +3494,7 @@ static void TcWide_GameStart()
 	{
 		const char* t = std::getenv("TC_WIDE_TEST");
 		cbr_test = (t && *t) ? static_cast<u32>(std::atoi(t)) : 0u;
+		vn_hud_edges = !(cbr_test & 1024u);
 		cbr_ring_skip = cbr_test & 3u;
 		cbr_sc_on = (cbr_test & 16u) != 0;
 	}
@@ -3502,12 +3519,12 @@ static void TcWide_Tick()
 		const u32 g = vn_gp & 0x1FFFFFFFu;
 		const bool gok = g > 0x100000u && g < LL_RAM;
 		Console.WriteLn("[TC Wide] check (Vampire Night): camera=%u layout=%u shot_ray=%u sight=%u tracer_move=%u flash=%u tracer_point=%u sprites=%u last_shot_x=%.4f focal=%.4f gun=%04X "
-						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f culling=%u hooks=%u",
+						"xscale=%.5f yscale=%.5f screen=%.2fx%.2f origin=%.2f,%.2f layout=%.2fx%.2f using cam=%.4f aim=%.4f hud=%.4f culling=%u hooks=%u hud left/middle/right=%u/%u/%u",
 			vn_wd[0], vn_wd[1], vn_wd[2], vn_wd[3], vn_wd[4], vn_wd[5], vn_wd[6], vn_wd[7], vn_wd_x,
 			wf((0x2076C0u)), static_cast<unsigned>(ll_r(0x425dd0) & 0xFFFF),
 			wf(0x215b50), wf(0x215b54), gok ? wf(g - 0x7d10) : 0.f, gok ? wf(g - 0x7d0c) : 0.f, gok ? wf(g - 0x74ac) : 0.f, gok ? wf(g - 0x74a8) : 0.f,
-			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k, vn_cull_n, g_tc_ee_hook_count);
-		vn_cull_n = 0;
+			gok ? wf(g - 0x7490) : 0.f, gok ? wf(g - 0x748c) : 0.f, vn_cam_k, vn_aim_k, vn_hud_k, vn_cull_n, g_tc_ee_hook_count, vn_place_n[0], vn_place_n[1], vn_place_n[2]);
+		vn_cull_n = vn_place_n[0] = vn_place_n[1] = vn_place_n[2] = 0;
 		for (u32& c : vn_wd)
 			c = 0;
 	}
