@@ -118,6 +118,7 @@ int ACSRAM::WriteFile() {
 	if (FileSystem::FSeek64(FD, 0, SEEK_SET) == 0 &&
 		std::fwrite(ACSRAM::buffer, ACSRAM_MAX_SIZE, 1, FD) == 1) {
 		INFO_LOG("ACSRAM saved to {}.", Path::GetFileName(ACSRAM::filepath));
+		Console.WriteLn(Color_StrongGreen, "ACSRAM: saved settings written to disk.");
 	}
 	else
 	{
@@ -164,6 +165,23 @@ void ACSRAM::Write16(u32 addr, u16 val) {
             s_dirty_frames = 1; // TC mods (NF): changed, save soon
         ACSRAM::buffer[T] = val;
     } else OOB_REPORT(T);
+}
+
+// TC mods (NF): the settings memory is 8 bits wide on a 16-bit bus, so each cell is the low byte of
+// a 16-bit address. Games mostly write it 16 bits at a time, but a byte write to the low byte is the
+// same thing and used to be thrown away, which lost anything a game saved that way (Cobra's test
+// menu choices did not survive a restart). Kept to Cobra for now so the other games, which have had
+// long testing, behave exactly as before; for them the writes are only counted.
+void ACSRAM::Write8(u32 addr, u8 val) {
+    static u32 seen = 0;
+    static int cobra = -1;
+    if (cobra < 0)
+        cobra = (std::memcmp(ACSRAM::buffer + 4, "CBR", 3) == 0 || ACSRAM::filepath.find("cobra") != std::string::npos) ? 1 : 0;
+    if (seen++ == 0)
+        Console.WriteLn(Color_StrongGreen, "ACSRAM: the game writes its saved settings a byte at a time (%s).", cobra ? "kept" : "counted only for this game");
+    if (!cobra || (addr & 1))
+        return;
+    ACSRAM::Write16(addr, val);
 }
 
 // TC mods (NF): save the SRAM about a second after the game last changed it, so test menu

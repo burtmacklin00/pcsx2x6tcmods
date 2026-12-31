@@ -341,6 +341,10 @@ void iopMemWrite8(u32 mem, u8 value)
 		else         cur = (cur & 0xFF00) | value;
 		ACRAM::Write16(mem & ~1, cur);
 	}
+	else if (t == ACSRAM_RANGE)
+	{
+		ACSRAM::Write8(mem, value); // TC mods (NF): byte writes to the saved settings were being dropped
+	}
 	else if ((t & 0xFF00) == ACATA_RANGE)
 	{
 		u16 cur = ACATA::read16(mem & ~1);

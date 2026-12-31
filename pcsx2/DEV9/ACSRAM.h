@@ -29,5 +29,6 @@ namespace ACSRAM
     int ReadFile();
     int WriteFile();
     void AutoSaveTick();
+    void Write8(u32 addr, u8 val); // TC mods (NF)
     void Clear(u8 fillerbyte = 0x0);
 }
