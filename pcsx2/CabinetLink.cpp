@@ -1786,6 +1786,7 @@ std::atomic<int> g_tc4_hud_mode{0};
 std::atomic<bool> g_tc4_chapter_skip{false};
 std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
+std::atomic<bool> g_tc3_wide{false};
 u32 g_tc_ee_hooks[TC_EE_HOOK_MAX] = {};
 u32 g_tc_ee_hook_count = 0;
 static bool vn_late_on = false;
@@ -2638,40 +2639,6 @@ void TcMods_Tick()
 			sent = true;
 			tc4_chapter(frame, mods_chapter);
 		}
-		// Trial (TC_WIDE_TEST 256): the campaign script opens with "load, wait for the opening sequence
-		// (weapon tutorial, title, briefing, opening scene), start the prologue". While the first load is
-		// still running, turn that wait into a second load wait, so the prologue's play point comes
-		// straight after loading. The script is put back when the chapter change is made or the game ends.
-		{
-			static int trial = -1;
-			if (trial < 0)
-			{
-				const char* t = std::getenv("TC_WIDE_TEST");
-				trial = (t && (std::atoi(t) & 256)) ? 1 : 0;
-			}
-			const u32 t = tc4_cs.task;
-			if (trial && t && (r == -2 || r == -1))
-			{
-				// check-up: where the campaign script is, each time it moves on
-				static u32 last_at = 0, last_part = ~0u, said = 0;
-				const u32 at = ll_r(t + 44), cs = ll_r(0x5acd1c), part = ll_r(cs + 0x2278);
-				if ((at != last_at || part != last_part) && said < 200)
-				{
-					said++;
-					Console.WriteLn("[TC4 Chapter] check: script at %06x, sub %06x/%06x, part %u, phase %u, frame %u.",
-						at, ll_r(t + 16), ll_r(t + 48), part, ll_r(cs + 0x2268), frame);
-				}
-				last_at = at;
-				last_part = part;
-			}
-			if (trial && r == -2 && !sent && tc4_cs.available && t && ll_r(t + 44) == 0x42b09c &&
-				ll_r(0x42b09c) == 0xf3d && ll_r(0x42b0a0) == 0x52829)
-			{
-				ll_w(0x42b0a0, 0x5282a);
-				tc4_cs.replaced = true;
-				Console.WriteLn(Color_StrongGreen, "[TC4 Chapter] Trial: the wait for the opening sequence was taken out of the script.");
-			}
-		}
 		// The game has to reach the prologue's first play point before it can be sent to another chapter.
 		// Run that stretch (tutorial, prologue opening, the chapter's own loading) fast, unseen and silent,
 		// so the player goes from the mode choice straight to the chosen chapter. Never longer than
@@ -2728,6 +2695,7 @@ namespace
 			return;
 		wide_active = on;
 		g_tc4_wide_hud.store(on && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
+		g_tc3_wide.store(on && mg == ModGame::TC3 && wide_hud_fix, std::memory_order_relaxed);
 		g_tc4_epoch.fetch_add(1, std::memory_order_relaxed);
 		static int said = 0;
 		if (said++ < 40)
@@ -2783,6 +2751,81 @@ namespace
 		wide_cam_frame = wide_tick;
 		g_tc4_cam_frame.store(wide_tick, std::memory_order_relaxed);
 		wide_set(wide, "Time Crisis 4");
+	}
+
+	// ---------------- Time Crisis 3 (TST3 card) ----------------
+	// After the Time Crisis 3 PC port by davidptrssvea (GPL-3.0; dev/camera.inl and dev/input.inl). Its
+	// addresses are for the TST2 card; this card's code sits 0xa0 lower and its data 0xc00 lower.
+	constexpr u32 tc3_jal(u32 target) { return 0x0c000000u | (target >> 2); }
+	constexpr u32 TC3_D = 0xc00;
+	u32 tc3_n[4] = {}; // check-up: camera, shot ray, impact, other
+	bool tc3_code_ok()
+	{
+		return ll_r(0x201608) == tc3_jal(0x20dfa0) && ll_r(0x206270) == tc3_jal(0x202900) &&
+			ll_r(0x15c3f8) == tc3_jal(0x20a590) && ll_r(0x17b2a0) == tc3_jal(0x209e40);
+	}
+	// the wide camera is used while a level is on screen and taking shots, not in titles, movies or results
+	bool tc3_game_view()
+	{
+		const u32 flags = ll_r(0x1df5674 - TC3_D), ptr = ll_r(0x187d960 - TC3_D);
+		const u32 scene = (ptr >= 0x100000u && ptr <= 0x1fffffcu) ? ll_r(ptr) : 0u;
+		const bool level = (scene >= 0x710a7 && scene <= 0x711b5) || (scene >= 0x71ca9 && scene <= 0x71cac) ||
+			scene == 0x720cc || scene == 0x720cd || scene == 0x70b2f || scene == 0x70b30;
+		return !(flags & 0x4000) && ((flags & 0x100) || (level && (flags & 4)));
+	}
+	void tc3_wide_hook(u32 pc)
+	{
+		if (!wide_active)
+			return;
+		const u32 src = cpuRegs.GPR.n.ra.UL[0] - 8;
+		if (pc == 0x20dfa0 || pc == 0x202900)
+		{
+			// Only the main view. The sideways lens is rebuilt from the vertical one each time, so the
+			// game's repeated culling and viewport passes never build up a scale.
+			const u32 arg = cpuRegs.GPR.n.a0.UL[0] & 0x1FFFFFFFu;
+			bool hit = false;
+			const bool last = pc == 0x202900;
+			if (last)
+				hit = src == 0x206270 && cpuRegs.GPR.n.a0.UL[0] == 0;
+			else if (src == 0x201608 || src == 0x202a20)
+				hit = arg == 0x1dd0f80 - TC3_D;
+			else if (src == 0x2027b8)
+				hit = arg == 0x1dd0680 - TC3_D;
+			if (!hit)
+				return;
+			const float f = -wf(0x1dd1594 - TC3_D);
+			if (f > 10.f && f < 5000.f)
+			{
+				tc3_n[0]++;
+				wwf(0x1dd1580 - TC3_D, f * wide_k);
+				wwf(0x1dd0f80 - TC3_D, f * wide_k);
+				wwf(0x1dd0680 - TC3_D, wf(0x1dd0694 - TC3_D) * wide_k);
+				if (last)
+					wwf(0x1dd0380 - TC3_D, -f * wide_k / 640.f);
+			}
+		}
+		else if (pc == 0x20a590)
+		{
+			// the game turns the gun position into a ray into the scene: widen it to match the camera
+			if (src != 0x15c3f8 && src != 0x15c528 && src != 0x15c588 && src != 0x15c614 && src != 0x15c830 &&
+				src != 0x15c888 && src != 0x10d904)
+				return;
+			const u32 p = cpuRegs.GPR.n.a1.UL[0] & 0x1FFFFFFFu;
+			if (p < 0x100000u || p > 0x3fffff0u || p > wlim() - 16 || (p & 3u))
+				return;
+			const float x = wf(p);
+			if (ll_r(p + 8) == 0xc01a827au && x >= -1.5f && x <= 1.5f)
+			{
+				tc3_n[1]++;
+				wwf(p, x / wide_k);
+			}
+		}
+		else if (pc == 0x209e40 && src == 0x17b2a0)
+		{
+			// where a shot's impact effect is placed uses its own screen-to-scene step
+			tc3_n[2]++;
+			fpuRegs.fpr[21].f /= wide_k;
+		}
 	}
 
 	// ---------------- Vampire Night ----------------
@@ -3231,7 +3274,8 @@ namespace
 		else if (wide_req && mg == ModGame::TC4)
 			tc4_wide_hook(pc);
 		else if (wide_req && mg == ModGame::Cobra)
-			cbr_wide_hook(pc);
+			cbr_wide_hook(pc);		else if (wide_req && mg == ModGame::TC3)
+			tc3_wide_hook(pc);
 	}
 #define TC_THUNK(n) void tc_thunk_##n() { TcEeHookRun(n); }
 	TC_THUNK(0) TC_THUNK(1) TC_THUNK(2) TC_THUNK(3) TC_THUNK(4) TC_THUNK(5)
@@ -3264,8 +3308,11 @@ static void TcWide_GameStart()
 	else if (mg == ModGame::Cobra)
 		for (u32 pc : {0x23F1F0u, 0x2380F0u, 0x105EA0u, 0x274230u, 0x25F4B0u, 0x142854u, 0x1428ECu, 0x142A00u, 0x142C58u, 0x247340u, 0x1C4B90u})
 			TcEeHookAdd(pc);
+	else if (mg == ModGame::TC3)
+		for (u32 pc : {0x20dfa0u, 0x202900u, 0x20a590u, 0x209e40u})
+			TcEeHookAdd(pc);
 	else
-		return; // Time Crisis 3: no widescreen camera known
+		return;
 	vn_cam_k = wide_envf("TC_WIDE_CAM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_aim_k = wide_envf("TC_WIDE_AIM", 1.0f / wide_k, 0.5f, 3.0f);
 	vn_hud_k = wide_envf("TC_WIDE_HUD", (1.0f - wide_k) * 0.5f, -1.0f, 1.0f);
@@ -3273,7 +3320,9 @@ static void TcWide_GameStart()
 		const char* h = std::getenv("TC_WIDE_HUD_FIX");
 		wide_hud_fix = !(h && h[0] == '0');
 		g_tc4_wide_hud.store(false, std::memory_order_relaxed);
-		g_tc4_wide_req.store(wide_req && mg == ModGame::TC4 && wide_hud_fix, std::memory_order_relaxed);
+		g_tc3_wide.store(false, std::memory_order_relaxed);
+		// (this used to test wide_req, which is only set further down, so the fingerprints were never taken)
+		g_tc4_wide_req.store((mg == ModGame::TC4 || mg == ModGame::TC3) && wide_hud_fix, std::memory_order_relaxed);
 	}
 	cbr_scale_k = mods_env("TC_WIDE_CBR_K");
 	{
@@ -3349,7 +3398,7 @@ static void TcWide_Tick()
 			c = 0;
 	}
 	// first-pass check-up: every 5 seconds while the wide view is asked for but not showing (TC4, Cobra)
-	if (mg != ModGame::VN && !wide_active && wdiag.shown < 24 && (wide_tick % 300) == 0)
+	if (mg != ModGame::VN && mg != ModGame::TC3 && !wide_active && wdiag.shown < 24 && (wide_tick % 300) == 0)
 	{
 		wdiag.shown++;
 		if (mg == ModGame::Cobra)
@@ -3367,6 +3416,20 @@ static void TcWide_Tick()
 				wf(0xa2d380 + 20), wf(0xa2d380 + 44), wf(0xa2dc80 + 44));
 		}
 		wdiag.calls = wdiag.badsrc = wdiag.badgp = wdiag.arm = wdiag.apply = 0;
+	}
+	if (mg == ModGame::TC3)
+	{
+		const bool ok = tc3_code_ok();
+		wide_set(ok && tc3_game_view(), "Time Crisis 3");
+		if (wdiag.shown < 60 && (wide_tick % 600) == 0)
+		{
+			wdiag.shown++;
+			const u32 ptr = ll_r(0x187d960 - TC3_D);
+			Console.WriteLn("[TC Wide] check (Time Crisis 3): code_ok=%d wide=%d flags=%08X scene=%X camera=%u shot_ray=%u impact=%u lens=%.2f",
+				ok ? 1 : 0, wide_active ? 1 : 0, ll_r(0x1df5674 - TC3_D), (ptr >= 0x100000u && ptr <= 0x1fffffcu) ? ll_r(ptr) : 0u,
+				tc3_n[0], tc3_n[1], tc3_n[2], wf(0x1dd1594 - TC3_D));
+			tc3_n[0] = tc3_n[1] = tc3_n[2] = 0;
+		}
 	}
 	if (mg == ModGame::TC4 && wide_active)
 	{

@@ -2916,6 +2916,7 @@ D3D_SHADER_MACRO* GSDevice11::ShaderMacro::GetPtr()
 }
 
 #include "Tc4WideHud.inl"
+#include "Tc3WideHud.inl"
 
 // The earlier, simpler rule, kept for the compare key (g_tc4_hud_mode 1).
 // TC mods (NF): Time Crisis 4 true 16:9. The game's camera shows more to the sides, but its flat
@@ -2988,6 +2989,17 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
 			config.colclip_update_area = draw.colclip_update_area;
 		}
 		return;
+	}
+	// Time Crisis 3 in its true 16:9 view (and once more after it ends, so anything held back is let go)
+	{
+		static bool tc3_was = false;
+		const bool tc3 = g_tc3_wide.load(std::memory_order_relaxed);
+		if (tc3 || tc3_was)
+		{
+			tc3_was = tc3;
+			if (tc3wide::draw(config, [this](GSHWDrawConfig& d) { RenderHWInner(d); }))
+				return;
+		}
 	}
 	RenderHWInner(config);
 }
