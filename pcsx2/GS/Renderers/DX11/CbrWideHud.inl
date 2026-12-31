@@ -1,7 +1,8 @@
 // TC mods (NF): Cobra true 16:9, renderer side. After the Cobra The Arcade PC port by davidptrssvea
 // (GPL-3.0; its GSDevice11.cpp), which uses this same renderer and texture fingerprint (safeKeys).
 //  - HUD pieces (told apart by their texture) keep their shape instead of being stretched a third wider.
-//    They stay together in the middle of the wide picture, as in the port.
+//    They stay together in the middle of the wide picture, as in the port, except the score group,
+//    which goes into the top corner (NF).
 //  - The cockpit in story 2-2 is a near-field model of its own: the camera's widening is undone for it.
 namespace cbrhud {
 static constexpr bool cbr_hud_edges = false;
@@ -160,7 +161,16 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	// The whole HUD stays together in the middle, as in the port (the user compared the two and preferred
 	// that to gauges at the screen edges, which pulled the life counter away from where it belongs).
 	int place = 1;
-	if (cbr_hud_edges && area.z - area.x < 400 * k)
+	// (the user's choice) the score group along the top goes into the screen's corner; the bottom row
+	// (gauge, ammo, life, time) stays together in the middle so nothing in it is pulled apart
+	if (area.w <= 70 * k && area.z - area.x < 400 * k)
+	{
+		if (area.z <= 338 * k)
+			place = 0;
+		else if (area.x >= 302 * k)
+			place = 2;
+	}
+	else if (cbr_hud_edges && area.z - area.x < 400 * k)
 	{
 		if (area.z <= 338 * k)
 			place = 0;
