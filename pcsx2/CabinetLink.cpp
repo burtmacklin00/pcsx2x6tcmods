@@ -2031,6 +2031,37 @@ namespace
 	bool vn_code_ok() { return ll_r(0x1a0370) == 0x27bdff90; }
 	u8 vn_screen_mode = 0; // check-up: the game's screen mode as last read
 	bool vn_playing() { return (ll_r(0x3cc264) & 0xFFFF) == 6; }
+	// ---- Vampire Night start chapter (TC_VN_CHAPTER=1..6) ----
+	// After the Vampire Night PC port's practice start by davidptrssvea (GPL-3.0; its ps2_runtime changes):
+	// when a game is set up (the call at 0x79950C into 0x799D70), the chapter number the game keeps at
+	// gp-0x7334 is set to the chosen one, and the game carries on from there by itself.
+	// (NF) The port does this once and then leaves; an arcade game goes on to further games and may run its
+	// demo first, so here the choice is made again for each new game: after it has been used it rests until
+	// the game has left play (its mode word at 0x3cc264 is 6 during a game), with ten seconds to get there.
+	int mods_vn_chapter = 0;
+	bool vn_ch_armed = true;
+	u32 vn_ch_wait = 0, vn_ch_said = 0;
+	void VnChapterHook()
+	{
+		if (!mods_vn_chapter || !vn_code_ok())
+			return;
+		const u32 ra = cpuRegs.GPR.n.ra.UL[0];
+		const u32 gp = cpuRegs.GPR.n.gp.UL[0] & 0x1FFFFFFFu;
+		const bool site = ra == 0x799514u && ll_r(0x79950C) == 0x0C1E675Cu; // jal 0x799D70
+		const bool ok = site && gp >= 0x107334u && gp - 0x7334u < LL_RAM;
+		if (vn_ch_said < 40)
+		{
+			vn_ch_said++;
+			Console.WriteLn("[TC Mods] Vampire Night game set-up: caller=%08x call_ok=%d mode=%u chapter_now=%u ready=%d -> %s",
+				ra - 8, site ? 1 : 0, static_cast<unsigned>(ll_r(0x3cc264) & 0xFFFF), ok ? static_cast<unsigned>(eeMem->Main[gp - 0x7334u]) + 1u : 0u,
+				vn_ch_armed ? 1 : 0, (ok && vn_ch_armed) ? "chapter set" : "left alone");
+		}
+		if (!ok || !vn_ch_armed)
+			return;
+		eeMem->Main[gp - 0x7334u] = static_cast<u8>(mods_vn_chapter - 1);
+		vn_ch_armed = false;
+		vn_ch_wait = 600;
+	}
 	// GameScreenMgr -> mode: 2 (and 4, blinking) is normal play with the gauges on screen
 	bool vn_hud_shown()
 	{
@@ -2483,6 +2514,19 @@ void TcMods_GameStart(const char* gameid)
 		const char* t = std::getenv("TC_WIDE_TEST");
 		mods_chapter_old = t && (std::atoi(t) & 512);
 	}
+	{
+		const char* cv = std::getenv("TC_VN_CHAPTER");
+		mods_vn_chapter = (mg == ModGame::VN && !(role && *role) && cv) ? std::atoi(cv) : 0;
+		if (mods_vn_chapter < 1 || mods_vn_chapter > 6)
+			mods_vn_chapter = 0;
+		vn_ch_armed = true;
+		vn_ch_wait = vn_ch_said = 0;
+		if (mods_vn_chapter)
+		{
+			TcEeHookAdd(0x799D70u);
+			Console.WriteLn(Color_StrongGreen, "[TC Mods] Vampire Night: each game starts at chapter %d.", mods_vn_chapter);
+		}
+	}
 	TcWide_GameStart();
 	if (mods_inf_ammo || mods_inf_lives || mods_vn_extra || mods_pedal_rev || mods_next_vk || mods_chapter)
 		Console.WriteLn(Color_StrongGreen, "[TC Mods] Options on: %s%s%s%s%s%s", mods_inf_ammo ? "infinite ammo, " : "", mods_inf_lives ? "infinite lives, " : "",
@@ -2724,6 +2768,13 @@ void TcMods_Tick()
 		static u32 vn_up = 0;
 		if (vn_up < 91 && vn_code_ok() && ll_r(0x207790) != 0 && ++vn_up == 90)
 			CabinetLink_SingleLoaded();
+		if (mods_vn_chapter)
+		{
+			if (vn_ch_wait)
+				vn_ch_wait--;
+			else if (!vn_playing())
+				vn_ch_armed = true; // between games: the next game set-up gets the chosen chapter again
+		}
 	}
 	TcWide_Tick();
 #ifdef _WIN32
@@ -3696,6 +3747,8 @@ namespace
 				if (vn_cal_on)
 					VnCalHook();
 			}
+			else if (pc == 0x799D70)
+				VnChapterHook();
 			else if (wide_req)
 				vn_wide_hook(pc);
 		}
