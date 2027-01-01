@@ -177,6 +177,12 @@ namespace tchd
 void TcHd_Changed(const void* tex, bool uploaded, bool gone)
 {
 	tchd::Changed(tex, uploaded, gone);
+	// (NF) The HUD fingerprint belongs to the picture the game uploaded. Once the texture is destroyed, or
+	// its contents are replaced by a copy of the screen, drop it: the address was being handed out again
+	// to the game's screen copies (its blur while fighting a boss), which then carried an old HUD piece's
+	// fingerprint and were squeezed like HUD (seen in the log: a 1536x384 screen copy "known" as HUD).
+	if (!uploaded)
+		safeKeys.erase(tex);
 }
 void TcHd_Clear()
 {

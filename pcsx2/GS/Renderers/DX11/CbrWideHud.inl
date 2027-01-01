@@ -117,6 +117,9 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	// (NF) Top right corner, where a boss's life bar is: any small flat picture there is part of that group
 	// even if its texture is not in the list, so no layer of the bar is left stretched while the rest moves.
 	const bool top_right = area.y >= 0 && area.w <= 70 * k && area.x >= 330 * k && area.z <= 640 * k && tsize.x <= 512 && tsize.y <= 512;
+	// HUD pieces are small pictures the game uploaded, never a copy of the screen or a picture drawn into
+	if (config.tex->GetType() != GSTexture::Type::Texture || tsize.x > 512 || tsize.y > 512)
+		return false;
 	if (!key || !(is_hud(key) || top_right) || config.pal || clip.x < 0 || clip.z > 640 * k || clip.y < 0 || clip.w > 224 * k || clip.z <= clip.x ||
 		clip.w <= clip.y || area.x < 0 || area.z > 640 * k || area.z <= area.x || area.y < 0 || area.w > 224 * k || area.w <= area.y)
 		return false;
