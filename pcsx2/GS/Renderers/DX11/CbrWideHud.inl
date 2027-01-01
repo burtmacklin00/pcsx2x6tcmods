@@ -129,7 +129,12 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	int place = 1;
 	// (the user's choice) the score group along the top goes into the screen's corner; the bottom row
 	// (gauge, ammo, life, time) stays together in the middle so nothing in it is pulled apart
-	if (area.w <= 70 * k && area.z - area.x < 400 * k)
+	// (the user's choice, later) a boss's life bar stays with the middle group, where the arcade picture has
+	// it, instead of going into the right-hand corner: its known pieces, and anything unlisted up there
+	const bool boss_bar = key == 0x9bb28965u || key == 0xb74ca792u || key == 0xc33d251du || key == 0x80219e89u || !is_hud(key);
+	if (boss_bar)
+		place = 1;
+	else if (area.w <= 70 * k && area.z - area.x < 400 * k)
 	{
 		if (area.z <= 338 * k)
 			place = 0;
