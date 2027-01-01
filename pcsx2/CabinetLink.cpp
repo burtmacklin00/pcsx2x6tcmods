@@ -898,6 +898,24 @@ void CabinetLink_StartTogether()
 #endif
 }
 
+// Single copy (NF): tell the launcher the game has loaded, so it can take its loading picture down.
+// The launcher makes the event first and keeps it open; setting it twice or with no launcher is harmless.
+void CabinetLink_SingleLoaded()
+{
+#ifdef _WIN32
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	const char* role = std::getenv("TC_LINK_ROLE");
+	if (role && *role)
+		return; // linked copies have their own ready signal
+	if (HANDLE e = CreateEventW(nullptr, TRUE, FALSE, L"Local\\PCSX2x6_TC_Loaded_S"))
+		SetEvent(e); // (left open on purpose: it goes when the emulator closes)
+	Console.WriteLn(Color_StrongGreen, "[TC Single] Game loaded: launcher told to take the loading picture down.");
+#endif
+}
+
 // Boot lockstep (NF): while both linked copies are fast booting, neither may run more than a
 // few frames ahead of the other, so a slow start on one side cannot leave it far behind.
 #ifdef _WIN32
@@ -2696,6 +2714,14 @@ void TcMods_Tick()
 	gs_tick();
 	if (mg == ModGame::None || !eeMem)
 		return;
+	// Vampire Night has no fast boot and no opening movie to go by: count it as loaded a moment after
+	// its own screen manager exists (the game is drawing its first screens by then).
+	if (mg == ModGame::VN)
+	{
+		static u32 vn_up = 0;
+		if (vn_up < 91 && vn_code_ok() && ll_r(0x207790) != 0 && ++vn_up == 90)
+			CabinetLink_SingleLoaded();
+	}
 	TcWide_Tick();
 #ifdef _WIN32
 	const LoProfile* p = mods_profile;

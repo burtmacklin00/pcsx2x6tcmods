@@ -3232,6 +3232,9 @@ void VMManager::Internal::VSyncOnCPUThread()
 		}
 	}
 
+	if (s_tc_fast_boot_limit == 0 && FMVstarted)
+		CabinetLink_SingleLoaded(); // fast boot switched off: the first movie is the sign
+
 	if (s_tc_fast_boot_limit > 0)
 	{
 		// Each copy runs at full speed (and silent) until its own first movie starts.
@@ -3247,6 +3250,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 			s_tc_fast_boot_limit = 0;
 			CabinetLink_BootSyncDone();
 			CabinetLink_StartTogether(); // linked copies: wait for the other one so both intros start together
+			CabinetLink_SingleLoaded(); // a single copy: the launcher's loading picture can come down
 			g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
 			SetLimiterMode(LimiterModeType::Nominal);
 			SPU2::SetOutputVolume(EmuConfig.SPU2.StandardVolume);
