@@ -23,6 +23,8 @@ public:
 	explicit GSTexture11(wil::com_ptr_nothrow<ID3D11Texture2D> texture, const D3D11_TEXTURE2D_DESC& desc,
 		GSTexture::Type type, GSTexture::Format format);
 
+	~GSTexture11() override;
+
 	static DXGI_FORMAT GetDXGIFormat(Format format);
 
 	void* GetNativeHandle() const override;

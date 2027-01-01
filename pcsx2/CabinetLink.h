@@ -82,6 +82,7 @@ extern std::atomic<int> g_tc4_hud_mode; // 0 = the PC port's full handling, 1 = 
 // g_tc4_wide_req is true for the whole session when Time Crisis 4 runs with the wide view asked for.
 extern std::atomic<u64> g_tc4_tick, g_tc4_cam_frame, g_tc4_epoch;
 extern std::atomic<bool> g_tc4_wide_req;
+extern std::atomic<bool> g_tc_hd_hud; // HD HUD: flat 2D pictures are drawn from enlarged copies (true 16:9 views)
 extern std::atomic<bool> g_tc3_wide;
 // Cobra true 16:9 check-up: when and where the last shot was fired (gun position 0..1 across the picture),
 // so the renderer can list what the game draws right after it. g_cbr_probe is on only in Cobra's wide view.

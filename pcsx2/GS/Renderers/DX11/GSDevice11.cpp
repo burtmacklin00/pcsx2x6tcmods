@@ -11,6 +11,7 @@
 #include "GS/GSUtil.h"
 #include "Host.h"
 #include "CabinetLink.h"
+void TcHd_Changed(const void* tex, bool uploaded, bool gone);
 
 #include "common/BitUtils.h"
 #include "common/Error.h"
@@ -636,6 +637,7 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 
 void GSDevice11::Destroy()
 {
+	tchd::Clear(); // the enlarged HUD pictures belong to this device
 	delete m_null_texture;
 	
 	GSDevice::Destroy();
@@ -1405,6 +1407,8 @@ std::unique_ptr<GSDownloadTexture> GSDevice11::CreateDownloadTexture(u32 width, 
 
 void GSDevice11::CopyRect(GSTexture* sTex, GSTexture* dTex, const GSVector4i& r, u32 destX, u32 destY)
 {
+	if (dTex && dTex->GetType() == GSTexture::Type::Texture)
+		TcHd_Changed(dTex, false, false); // no longer the picture the game uploaded
 	// Empty rect, abort copy.
 	if (r.rempty())
 	{
@@ -2919,6 +2923,7 @@ D3D_SHADER_MACRO* GSDevice11::ShaderMacro::GetPtr()
 #include "Tc3WideHud.inl"
 #include "CbrWideProbe.inl"
 #include "CbrWideHud.inl"
+#include "TcHdHud.inl"
 
 // The earlier, simpler rule, kept for the compare key (g_tc4_hud_mode 1).
 // TC mods (NF): Time Crisis 4 true 16:9. The game's camera shows more to the sides, but its flat
@@ -3364,7 +3369,14 @@ void GSDevice11::SetRenderHWShaderResources(const GSHWDrawConfig& config, GSText
 	if (config.tex && config.tex_hazard == GSHWDrawConfig::TEX_HAZARD_NONE)
 	{
 		CommitClear(config.tex);
-		PSSetShaderResource(TEXTURE_TEXTURE, config.tex);
+		// HD HUD (NF): a flat 2D draw of a small picture reads from the enlarged copy of that picture
+		ID3D11ShaderResourceView* hd = nullptr;
+		if (config.ps.fst && !config.pal && g_tc_hd_hud.load(std::memory_order_relaxed))
+			hd = tchd::Lookup(static_cast<GSTexture11*>(config.tex), m_dev.get(), m_ctx.get());
+		if (hd)
+			m_state.ps_pending_srv[TEXTURE_TEXTURE] = hd;
+		else
+			PSSetShaderResource(TEXTURE_TEXTURE, config.tex);
 	}
 	if (config.pal)
 	{

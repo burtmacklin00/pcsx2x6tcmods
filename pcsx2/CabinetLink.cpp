@@ -1804,6 +1804,7 @@ std::atomic<int> g_tc4_hud_mode{0};
 std::atomic<bool> g_tc4_chapter_skip{false};
 std::atomic<u64> g_tc4_tick{0}, g_tc4_cam_frame{0}, g_tc4_epoch{0};
 std::atomic<bool> g_tc4_wide_req{false};
+std::atomic<bool> g_tc_hd_hud{false};
 std::atomic<bool> g_tc3_wide{false};
 std::atomic<bool> g_cbr_probe{false};
 std::atomic<bool> g_cbr_wide_req{false};
@@ -3718,6 +3719,7 @@ void* TcEeHookThunk(u32 slot)
 static void TcWide_GameStart()
 {
 	wide_req = wide_active = false;
+	g_tc_hd_hud.store(false, std::memory_order_relaxed);
 	wide_tick = wide_cam_frame = 0;
 	cbr = CbrWide{};
 	wdiag = WideDiag{};
@@ -3761,6 +3763,13 @@ static void TcWide_GameStart()
 	}
 	if (mg == ModGame::Cobra)
 		Console.WriteLn("[TC Wide] Cobra trial values: aim=%.4f focal_follows_camera=%d", vn_aim_k, cbr_scale_k ? 1 : 0);
+	{
+		// HD HUD: on with the true 16:9 view unless TC_HD_HUD=0
+		const char* hd = std::getenv("TC_HD_HUD");
+		g_tc_hd_hud.store(!(hd && hd[0] == '0'), std::memory_order_relaxed);
+		if (g_tc_hd_hud.load(std::memory_order_relaxed))
+			Console.WriteLn(Color_StrongGreen, "[TC HD HUD] on: small flat pictures are drawn from enlarged copies.");
+	}
 	wide_req = true;
 	Console.WriteLn(Color_StrongGreen, "[TC Wide] True 16:9 view requested (first pass; HUD and menus are not redrawn).");
 }

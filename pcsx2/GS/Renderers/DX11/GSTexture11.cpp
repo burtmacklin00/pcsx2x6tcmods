@@ -7,6 +7,7 @@
 #include "GS/GSPerfMon.h"
 #include "CabinetLink.h"
 void Tc4SafeUpload(const void* ptr, unsigned w, unsigned h, int x, int y, int r, int b, const void* src, int pitch, unsigned fmt);
+void TcHd_Changed(const void* tex, bool uploaded, bool gone);
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -52,6 +53,11 @@ DXGI_FORMAT GSTexture11::GetDXGIFormat(Format format)
 	// clang-format on
 }
 
+GSTexture11::~GSTexture11()
+{
+	TcHd_Changed(this, false, true);
+}
+
 void* GSTexture11::GetNativeHandle() const
 {
 	return static_cast<ID3D11ShaderResourceView*>(*const_cast<GSTexture11*>(this));
@@ -66,6 +72,10 @@ bool GSTexture11::Update(const GSVector4i& r, const void* data, int pitch, int l
 	if (layer == 0 && g_tc4_wide_req.load(std::memory_order_relaxed) &&
 		(m_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || m_desc.Format == DXGI_FORMAT_R8_UNORM))
 		Tc4SafeUpload(this, m_desc.Width, m_desc.Height, r.left, r.top, r.right, r.bottom, data, pitch, static_cast<unsigned>(m_desc.Format));
+
+	// HD HUD (NF): new pixels, so any enlarged copy of this picture is out of date
+	if (layer == 0 && m_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+		TcHd_Changed(this, true, false);
 
 	GSDevice11::GetInstance()->CommitClear(this);
 	g_perfmon.Put(GSPerfMon::TextureUploads, 1);
