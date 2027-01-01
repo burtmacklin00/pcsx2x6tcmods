@@ -138,8 +138,8 @@ bool draw(GSHWDrawConfig& config, Submit submit)
 	{
 		if (area.z <= 338 * k)
 			place = 0;
-		else if (area.x >= 302 * k || (area.x >= 240 * k && area.z >= 560 * k)) // ...and a boss's life bar, frame included, into the other
-			place = 2;
+		// (Nothing on the right of the top strip goes into the right-hand corner any more: the boss bar has
+		// more pieces than the four named above, and the rest were still being sent there, pulling it apart.)
 	}
 	else if (cbr_hud_edges && area.z - area.x < 400 * k)
 	{
