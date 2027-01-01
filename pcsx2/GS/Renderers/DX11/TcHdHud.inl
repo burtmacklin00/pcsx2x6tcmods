@@ -178,3 +178,7 @@ void TcHd_Changed(const void* tex, bool uploaded, bool gone)
 {
 	tchd::Changed(tex, uploaded, gone);
 }
+void TcHd_Clear()
+{
+	tchd::Clear();
+}

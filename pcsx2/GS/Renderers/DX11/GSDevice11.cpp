@@ -12,6 +12,7 @@
 #include "Host.h"
 #include "CabinetLink.h"
 void TcHd_Changed(const void* tex, bool uploaded, bool gone);
+void TcHd_Clear();
 
 #include "common/BitUtils.h"
 #include "common/Error.h"
@@ -637,7 +638,7 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 
 void GSDevice11::Destroy()
 {
-	tchd::Clear(); // the enlarged HUD pictures belong to this device
+	TcHd_Clear(); // the enlarged HUD pictures belong to this device
 	delete m_null_texture;
 	
 	GSDevice::Destroy();
