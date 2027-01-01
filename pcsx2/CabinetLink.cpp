@@ -908,9 +908,11 @@ void CabinetLink_SingleLoaded()
 		return;
 	done = true;
 	const char* role = std::getenv("TC_LINK_ROLE");
+	// A linked copy has its own event, one per side, for the loading picture over its half of the screen.
+	const wchar_t* name = L"Local\\PCSX2x6_TC_Loaded_S";
 	if (role && *role)
-		return; // linked copies have their own ready signal
-	if (HANDLE e = CreateEventW(nullptr, TRUE, FALSE, L"Local\\PCSX2x6_TC_Loaded_S"))
+		name = (role[0] == 'l' || role[0] == 'L' || role[0] == '1') ? L"Local\\PCSX2x6_TC_LoadPic_L" : L"Local\\PCSX2x6_TC_LoadPic_R";
+	if (HANDLE e = CreateEventW(nullptr, TRUE, FALSE, name))
 		SetEvent(e); // (left open on purpose: it goes when the emulator closes)
 	Console.WriteLn(Color_StrongGreen, "[TC Single] Game loaded: launcher told to take the loading picture down.");
 #endif
