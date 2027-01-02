@@ -29,6 +29,17 @@ namespace tchd
 	static constexpr size_t LIMIT = 320u * 1024u * 1024u;
 	static constexpr int SCALE = 5;
 
+	static int Crisp()
+	{
+		static int level = -1;
+		if (level < 0)
+		{
+			const char* v = std::getenv("TC_HD_HUD_CRISP");
+			level = (v && *v >= '0' && *v <= '3') ? *v - '0' : 2;
+			Console.WriteLn("[TC HD HUD] crispness %d (0 = smooth ... 3 = sharpest).", level);
+		}
+		return level;
+	}
 	static void Drop(Entry& e)
 	{
 		total -= e.bytes;
@@ -66,9 +77,20 @@ namespace tchd
 		const int W = SCALE * w, H = SCALE * h;
 		// Interpolate at pixel centres so the picture's own coordinates stay valid. The cubic is clamped to
 		// its inner pair of pixels, so there is no ringing in the see-through gap between two letters.
-		const auto sample = [](float a, float b, float c, float d, float u) {
-			const float v = b + .5f * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)));
-			return std::clamp(v, std::min(b, c), std::max(b, c));
+		// (NF) Crispness: the smooth cubic alone leaves small pieces (a HUD digit a few dozen pixels high) soft
+		// on a large screen. The step between two neighbouring pixels is made steeper, so an edge is about
+		// half as wide, still without a hard stair-step and still never past either pixel's own value.
+		// TC_HD_HUD_CRISP: 0 = the plain cubic, 1 = a little, 2 = default, 3 = strongest.
+		const int crisp = Crisp();
+		const auto sample = [crisp](float a, float b, float c, float d, float u) {
+			const float v = std::clamp(b + .5f * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a))), std::min(b, c), std::max(b, c));
+			if (!crisp || b == c)
+				return v;
+			const float t = (v - b) / (c - b);
+			const auto steep = [](float x) { const float y = 1.f - x; return x * x / (x * x + y * y); };
+			const float t2 = steep(t);
+			const float t3 = crisp == 1 ? .5f * (t + t2) : crisp == 2 ? t2 : steep(t2);
+			return b + (c - b) * t3;
 		};
 		std::vector<float> rows(static_cast<size_t>(W) * h * 4);
 		for (int y = 0; y < h; y++)
