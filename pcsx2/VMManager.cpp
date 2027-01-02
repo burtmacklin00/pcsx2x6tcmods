@@ -1771,6 +1771,7 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 	s_tc_fast_boot_frames = 0;
 	s_tc_fast_boot_limit = 0;
 	g_tc_fast_boot_present_skip.store(false, std::memory_order_relaxed);
+	g_tc_vn_up.store(false, std::memory_order_relaxed);
 	if (const char* fb = std::getenv("TC_FAST_BOOT"); fb && std::atoi(fb) > 0)
 		s_tc_fast_boot_limit = static_cast<u32>(std::atoi(fb)) * 60;
 
@@ -3238,7 +3239,7 @@ void VMManager::Internal::VSyncOnCPUThread()
 	if (s_tc_fast_boot_limit > 0)
 	{
 		// Each copy runs at full speed (and silent) until its own first movie starts.
-		const bool tc_loaded = FMVstarted;
+		const bool tc_loaded = FMVstarted || g_tc_vn_up.load(std::memory_order_relaxed);
 		if (s_tc_fast_boot_frames == 0)
 			SPU2::SetOutputVolume(0);
 		if (!tc_loaded)

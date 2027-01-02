@@ -900,6 +900,8 @@ void CabinetLink_StartTogether()
 
 // Single copy (NF): tell the launcher the game has loaded, so it can take its loading picture down.
 // The launcher makes the event first and keeps it open; setting it twice or with no launcher is harmless.
+// (NF) Vampire Night has no opening movie for fast boot to stop at; this is its "the game is up" sign.
+std::atomic<bool> g_tc_vn_up{false};
 void CabinetLink_SingleLoaded()
 {
 #ifdef _WIN32
@@ -2767,7 +2769,10 @@ void TcMods_Tick()
 	{
 		static u32 vn_up = 0;
 		if (vn_up < 91 && vn_code_ok() && ll_r(0x207790) != 0 && ++vn_up == 90)
+		{
+			g_tc_vn_up.store(true, std::memory_order_relaxed); // fast boot, if on, ends here
 			CabinetLink_SingleLoaded();
+		}
 		if (mods_vn_chapter)
 		{
 			if (vn_ch_wait)

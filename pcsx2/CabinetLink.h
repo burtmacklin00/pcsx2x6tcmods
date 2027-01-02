@@ -100,4 +100,5 @@ bool ACJV_LateGunSampleVN(u32 player, bool* trigger, u16* x, u16* y);
 // Optional extras, all off unless their environment variable is set by a launcher:
 // TC_INF_AMMO, TC_INF_LIVES (Vampire Night), TC_PEDAL_REVERSE (TC4), TC_NEXT_WEAPON_KEY (TC4), TC4_CHAPTER (TC4, one copy), TC_VN_CHAPTER (Vampire Night, 1..6).
 void TcMods_Tick();
+extern std::atomic<bool> g_tc_vn_up; // Vampire Night: its first screens are being drawn (ends fast boot)
 bool TcMods_PedalReversed();
